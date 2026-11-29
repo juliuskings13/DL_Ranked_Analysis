@@ -22,7 +22,9 @@ Cards (in this order for a video):
     patch_hero_<hero>         every change for one hero, grouped "1: Ability" ... "4: Ultimate"
     patch_items / patch_items_size  items overview (count / size)
     patch_items_<weapon|vitality|spirit>[_N]   every item change of that type, two columns per card
-    patch_general_N           map, economy and system changes
+    patch_general_<topic>[_N] map, economy and system changes, one set of cards per topic (economy, haunts,
+                              mid_boss ...); topics with fewer than GENERAL_OWN_CARD_MIN lines share
+                              patch_general_more_changes, each under its own heading
 
 Names, ability slot numbers and icons come from assets/game_names.json, written by
 scripts/ingest_scripts/ingest_game_assets.py (run it once, and after patches that add heroes or items).
@@ -31,6 +33,9 @@ To fix or add an ability number by hand, put hero,slot,ability rows in assets/ab
 Corrections (changes.csv, edit in any spreadsheet app; re-parsing keeps them, matched by the id column):
     auto      the call: buff / nerf / rework / change / fix. Overwrite it where the parser is wrong
               (the parser column keeps what the script said, so the two can be compared).
+    topic     general lines only: which topic's cards the line goes on (see GENERAL_TOPICS). Set by
+              keywords; overwrite it where it's wrong, or type a new topic to give lines their own cards
+              (topic_parser keeps what the script said).
     change, subject, ability   fix typos or wrong matches; your text is kept on re-parse.
     weight    how big the change is (default 1). e.g. 3 for an ultimate cooldown change,
               0.5 for a tiny number tweak. The overview bars add these up.
@@ -45,11 +50,16 @@ How the parser decides (column `why`):
     wording   lines without numbers: "no longer grants" -> nerf, "now also applies" -> buff,
               "fixed" -> fix, "instead of" / "reworked" -> rework.
     unclear   nothing matched; it must be set by hand (cards show it as a gray "change").
+    scaling   "from 23 + 1.8/minute to 18 + 2.0/minute": base and rate judged on their own (base nerf, rate buff
+              -> "change"), plus the break-even point where the new value catches up ("break-even: 25 min";
+              past MAX_GAME_MIN minutes "n/a (194 min)").
+    tiers     "from 0.5/0.75/1% to 0.5/1/1.5%": each tier against the same tier before ("0%/+33%/+50%"),
+              never added up. Column `parts` lists each part's change; cards colour every number.
     learned   you corrected the same (or a 90%+ similar) line in an earlier patch: your call is reused.
 
 Learning: every correction (auto differs from parser) goes into patches/_learned.csv when you parse or
-make cards. `python patch_notes.py lessons` lists the rules you override most, with examples: the
-to-do list for improving the rules themselves.
+make cards, and every topic correction into patches/_learned_topics.csv. `python patch_notes.py lessons`
+lists the rules you override most, with examples: the to-do list for improving the rules themselves.
     Lines with negative numbers or wording-only calls are marked confidence=low. Check those first.
 """
 from __future__ import annotations
@@ -80,13 +90,50 @@ ITEMS_URL = "https://api.deadlock-api.com/v1/assets/items?language=english"
 PATCH_ROOT = T.PROJECT_ROOT / "patches"
 MODE_SUBJECTS = {"street brawl", "hero labs", "sandbox", "coop", "bot match", "brawl"}
 # columns you may edit in changes.csv; re-parsing keeps your edits ("verdict" is the older override column)
-EDITABLE = ["auto", "change", "subject", "ability", "weight", "include", "note", "verdict"]
-CSV_FIRST = ["subject", "ability", "auto", "change", "from", "to", "why"]   # column order in changes.csv, for reviewing
+EDITABLE = ["auto", "topic", "change", "subject", "ability", "weight", "include", "note", "verdict"]
+CSV_FIRST = ["subject", "ability", "topic", "auto", "change", "from", "to", "parts", "why"]   # column order in changes.csv
 # order used to read a changes.csv that lost its header row (e.g. saved without it from a spreadsheet)
 CSV_ORDER = CSV_FIRST + ["id", "order", "section", "kind", "slot", "tier", "confidence", "verdict", "weight",
-                         "include", "note", "parser"]
+                         "include", "note", "parser", "topic_parser"]
 LEARNED = "_learned.csv"     # every correction you've made, across patches (in the patches folder)
+LEARNED_TOPICS = "_learned_topics.csv"     # every topic you corrected, across patches
 VERDICTS = ["buff", "nerf", "rework", "change", "fix", "unclear"]
+
+# =============================================================================
+# GENERAL-CHANGE TOPICS
+# =============================================================================
+# Every general line gets a topic, so each topic gets its own cards (and its own footage in the video).
+# The FIRST rule whose pattern is in the line wins, so specific systems come before broad ones: a Haunts
+# bounty is "haunts", not "economy"; a Rejuvenator icon is "rejuvenator", not "ui & fixes".
+# (topic as written in changes.csv, card title, card name part: patch_general_<name>, pattern)
+_UI = (r"\b(ui|hud|tooltips?|panel|indicators?|minimap|top bar|graphs?|hover\w*|icons?|countdown|custom match|"
+       r"saved build|camera)\b|\bnow (shows?|lists?)\b")
+GENERAL_TOPICS = [
+    ("rejuvenator", "REJUVENATOR", "rejuvenator", r"\brejuv"),
+    ("midboss", "MID-BOSS", "mid_boss", r"\bmid-? ?boss"),
+    ("haunts", "HAUNTS", "haunts", r"\bhaunt"),
+    ("permanent buffs", "PERMANENT BUFFS", "permanent_buffs", r"\bpermanent buffs?\b"),
+    ("unstable rift", "UNSTABLE RIFT", "unstable_rift", r"\bunstable rift\b"),
+    ("sinner's sacrifice", "SINNER'S SACRIFICE", "sinners_sacrifice", r"\bsinner'?s sacrifice\b"),
+    ("economy", "ECONOMY & SOULS", "economy",
+     r"\bsouls?\b|\bbounty\b|net worth|\bcrates?\b|first kill|comeback|\bgold\b"),
+    ("troopers", "TROOPERS", "troopers", r"\btroopers?\b"),
+    ("map pickups", "MAP PICKUPS", "map_pickups", r"health snacks?|healing orbs?|\bbreakables?\b|\burns?\b|"
+                                                  r"power[- ]?ups?"),
+    ("ui & fixes", "UI & FIXES", "fixes_and_interface", _UI),
+    ("hero base stats", "HERO BASE STATS", "hero_base_stats", r"\bbase (health|stats?)\b|\bper boon\b|\bboons?\b"),
+    ("damage rules", "DAMAGE RULES", "damage_rules", r"damage amps?|damage penalt\w*|damage reductions?|\bdiminishing"),
+    ("movement", "MOVEMENT & MELEE", "movement",
+     r"\bair (jumps?|dash\w*)|bunny ?hops?|\bheavy melee\b|\bledge\b|\bzipline|\bropes?\b|\bstamina\b|\bdash\w*|"
+     r"\bslide\b|knockbacks?|\bteleport\w*|\blaunch\w*"),
+]
+# Lines no rule matches: fixes -> "ui & fixes"; lines in a named section (e.g. under [Items]) -> that section;
+# the rest -> "other". Cards appear in this order (topics not listed go before "ui & fixes"):
+TOPIC_ORDER = ["hero base stats", "economy", "troopers", "haunts", "midboss", "rejuvenator", "unstable rift",
+               "sinner's sacrifice", "permanent buffs", "map pickups", "damage rules", "movement", "ui & fixes",
+               "other"]
+GENERAL_OWN_CARD_MIN = 3     # topics with fewer lines share one "MORE SYSTEM CHANGES" card, each under a heading
+TOPIC_MAX_FONT = 40          # topic cards hold fewer lines than the old all-in-one card: allow bigger text
 
 VERDICT_STYLE = {   # glyph, color, label
     "buff":    ("▲", T.GREEN, "BUFF"),
@@ -107,12 +154,13 @@ SLOT_ACCENT = {"weapon": T.ARCHETYPE_COLORS["marksman"], "vitality": T.ARCHETYPE
 # =============================================================================
 # Change lines: each card uses the biggest line font that fits, between MIN and MAX. Below MIN the hero /
 # item list splits into more cards instead of shrinking.
-HERO_MIN_FONT = 25          # hero cards
+MIN_FONT_SCALE = 1.5        # every minimum font size below is its original value x this (raised Nov 2026)
+HERO_MIN_FONT = 25 * MIN_FONT_SCALE      # hero cards
 HERO_MAX_FONT = 44
-ITEM_MIN_FONT = 21          # item cards
+ITEM_MIN_FONT = 21 * MIN_FONT_SCALE      # item cards
 ITEM_MAX_FONT = 50
-MIN_LIST_FONT = 18          # general-changes cards (minimum)
-GENERAL_MAX_FONT = 24       # general-changes cards (maximum)
+MIN_LIST_FONT = 18 * MIN_FONT_SCALE      # general-changes cards (minimum)
+GENERAL_MAX_FONT = 36       # general-changes cards (maximum; was 24, now above the raised minimum)
 # Everything below scales with the line font f of the card:
 HEAD_FONT_SCALE = 2.0       # ability / item name headings = f x this (display font)
 BIG_SCALE = 1.8             # the big "1.25s -> 0.75s" number line = f x this (keep a bit under HEAD_FONT_SCALE)
@@ -121,16 +169,18 @@ ICON_SCALE = 1.3            # ability / item icon height vs. its heading size
 ITEM_HEAD_SCALE = 1.0       # item headings vs. ability headings (1.0 = same)
 LABEL_GAP = 1.32            # line spacing of wrapped text (x f)
 ROW_GAP = 0.5               # space after each change (x f)
+PART_DETAIL_SCALE = 0.9     # scaling / tier lines: the "base -22%  ·  per min +11%" line under the numbers ...
+PART_DETAIL_TOP = 1.32      # ... starting this far below the number line's top (x its size), clear of its descent
 # Hero card header (fixed sizes):
 HERO_ICON_PX = 165          # hero portrait, top right
 HERO_NAME_PX = 129          # height of the hero name logo, left of the portrait (display-font name if no logo)
 STAMP_PX = 51               # BUFFED / NERFED stamp, top left
-SUMMARY_MAX_PX = 28         # "2 buffs (avg 14%) · 0 nerfs  ·  card 1/2" under the stamp (shrinks to fit) ...
+SUMMARY_MAX_PX = 30         # "2 buffs (avg 14%) · 0 nerfs  ·  card 1/2" under the stamp (shrinks to fit) ...
 SUMMARY_MIN_GOOD_PX = 22    # ... and the name logo is narrowed so the summary fits at least this big
 NAME_MIN_W_PX = 300         # but the name always gets at least this much width
 # Item / general card header:
 TITLE_MAX_PX = 62           # "VITALITY ITEMS"
-SUBTITLE_MAX_PX = 23
+SUBTITLE_MAX_PX = 26
 ITEMS_PER_CARD_MAX = 8
 OPENER_BUILD_S = 3.0        # patch_opener builds in this long (other cards: animate's 6 s or their own)
 
@@ -145,6 +195,124 @@ MAG_WORSE = [r"penalty", r"self[- ]?damage", r"drawback", r"damage taken", r"hea
 UP_WORDS = r"increased|increase|raised|more|faster|higher|longer|extended|boosted|improved"
 DOWN_WORDS = r"reduced|reduce|decreased|decrease|lowered|less|slower|lower|shorter|weaker"
 NUM = r"(?<![\w.])[+-]?\d+(?:\.\d+)?"
+
+# --- values with several parts ----------------------------------------------------
+# Two shapes of value are compared part by part instead of being added up:
+#   scaling  "23 + 1.8/minute" -> base 23, +1.8 per minute (also per boon / level): the base and the rate are
+#            judged on their own, and where the old and new lines cross is worked out ("lower until 25 min")
+#   tiers    "0.5/0.75/1%"     -> one value per tier, each compared with the same tier before
+# Each part gets its own buff / nerf colour on the cards; a line whose parts go both ways is called "change".
+_N = r"[+-]?\d+(?:\.\d+)?"
+SCALE_VAL = re.compile(rf"(?P<a>{_N})\s*(?P<au>%|s|m)?\s*\+\s*(?P<b>{_N})\s*(?P<bu>%|s|m)?\s*(?:/|per\s+)\s*"
+                       r"(?P<unit>minutes?|mins?|boons?|levels?|lvls?)", re.I)
+TIER_VAL = re.compile(rf"(?P<v>{_N}(?:\s*/\s*{_N})+)\s*(?P<u>%|s|m)?", re.I)
+FROM_TO_ANY = re.compile(r"\bfrom\s+(?P<old>.+?)\s+to\s+(?P<new>.+?)\s*(?:[(,;].*)?\.?$", re.I)
+MAX_GAME_MIN = 90           # break-even later than this: "n/a (194 min)"
+PART_UNITS = {"minute": "min", "min": "min", "boon": "boon", "level": "level", "lvl": "level"}
+
+
+def _better(main: str) -> str:
+    """Which way is good for this stat: "lower" (cooldowns, costs ...), "mag" (penalties: smaller size is
+    better) or "higher" (everything else)."""
+    if any(re.search(p, main) for p in LOWER_BETTER):
+        return "lower"
+    if any(re.search(p, main) for p in MAG_WORSE):
+        return "mag"
+    return "higher"
+
+
+def _part_state(a: float, b: float, better: str) -> str:
+    if a == b:
+        return "same"
+    if better == "lower":
+        good = b < a
+    elif better == "mag":
+        good = abs(b) < abs(a)
+    else:
+        good = b > a
+    return "buff" if good else "nerf"
+
+
+def _pct(a: float, b: float) -> float | None:
+    return None if a == 0 else (b - a) / abs(a) * 100
+
+
+def _pct_s(p: float | None) -> str:
+    if p is None:
+        return "new"
+    if abs(p) < 0.05:
+        return "0%"
+    return (f"{p:+.0f}" if abs(p) >= 10 else f"{p:+.1f}".rstrip("0").rstrip(".")) + "%"   # +33%, +6.8%
+
+
+def value_parts(text: str) -> dict | None:
+    """A "from X to Y" line whose values are base + scaling or per-tier lists, split into parts:
+    {kind, parts: [(name, old, new, state, pct)], call, why, conf, summary, label, old_text, new_segs,
+    detail_segs, cross}. None for plain "from A to B" lines (they keep the usual handling)."""
+    m = FROM_TO_ANY.search(str(text).strip())
+    if not m:
+        return None
+    old, new = m["old"].strip(), m["new"].strip().rstrip(".")
+    main = re.sub(r"\([^)]*\)", "", str(text).lower())
+    better = _better(main)
+    so, sn = SCALE_VAL.fullmatch(old), SCALE_VAL.fullmatch(new)
+    to, tn = TIER_VAL.fullmatch(old), TIER_VAL.fullmatch(new)
+    parts, cross = [], ""
+    if so and sn:
+        unit = PART_UNITS.get(re.sub(r"s$", "", so["unit"].lower()), so["unit"].lower())
+        a1, b1, a2, b2 = float(so["a"]), float(so["b"]), float(sn["a"]), float(sn["b"])
+        for name, x, y in (("base", a1, a2), (f"per {unit}", b1, b2)):
+            parts.append((name, x, y, _part_state(x, y, better), _pct(x, y)))
+        if b1 != b2:
+            t = (a2 - a1) / (b1 - b2)                  # old(t) = a1 + b1 t equals new(t) = a2 + b2 t
+            if t > MAX_GAME_MIN and unit == "min":
+                cross = f"break-even: n/a ({t:.0f} min)"
+            elif t > 0:
+                cross = f"break-even: {t:.3g} {unit}"
+            else:
+                cross = "break-even: never"
+        kind = "scaling"
+        sep = lambda g: g or ""  # noqa: E731
+        new_segs = [(sn["a"] + sep(sn["au"]), parts[0][3]), (" + ", "sep"), (sn["b"] + sep(sn["bu"]), parts[1][3]),
+                    (f"/{unit}", "sep")]
+        old = f"{so['a']}{sep(so['au'])} + {so['b']}{sep(so['bu'])}/{unit}"      # "23 + 1.8/min", like the new value
+    elif to and tn:
+        ov = [float(x) for x in re.split(r"\s*/\s*", to["v"])]
+        nv_s = re.split(r"\s*/\s*", tn["v"])
+        nv = [float(x) for x in nv_s]
+        if len(ov) != len(nv):
+            return None
+        for k, (x, y) in enumerate(zip(ov, nv), 1):
+            parts.append((f"tier {k}", x, y, _part_state(x, y, better), _pct(x, y)))
+        kind = "tiers"
+        unit = tn["u"] or to["u"] or ""
+        new_segs = []
+        for k, (txt, p) in enumerate(zip(nv_s, parts)):
+            new_segs += ([("/", "sep")] if k else []) + [(txt, p[3])]
+        new_segs.append((unit, "sep")) if unit else None
+    else:
+        return None
+    states = {p[3] for p in parts} - {"same"}
+    call = "change" if len(states) != 1 else states.pop()
+    word = {"buff": "buff", "nerf": "nerf", "same": "same"}
+    why = f"{kind}: " + ", ".join(f"{n} {word[st]}" for n, _, _, st, _ in parts)
+    detail = []
+    if kind == "tiers":               # "0.5/0.75/1% → 0.5/1/1.5%: 0%/+33%/+50%"
+        summary = f"{old} → {new}: " + "/".join(_pct_s(p[4]) for p in parts)
+        for k, p in enumerate(parts):
+            detail += ([("/", "text")] if k else []) + [(_pct_s(p[4]), p[3])]
+    else:                             # "base 23→18 (-22%) · per min 1.8→2 (+11%) · break-even: 25 min"
+        summary = " · ".join(f"{n} {x:g}→{y:g} ({_pct_s(p)})" for n, x, y, _, p in parts) + (f" · {cross}" if cross else "")
+        for k, (n, _, _, st, p) in enumerate(parts):
+            detail += [(("  ·  " if k else "") + n + " ", "text"), (_pct_s(p), st)]
+    if cross:
+        detail.append(("  ·  " + cross, "text"))
+    lab = re.split(r"\bfrom\b", str(text), maxsplit=1, flags=re.I)[0].strip()
+    lab = re.sub(rf"\s*\b({UP_WORDS}|{DOWN_WORDS}|rescaled|changed|adjusted)\s*$", "", lab, flags=re.I).strip(" :")
+    return {"kind": kind, "parts": parts, "call": call, "conf": "high" if call != "change" else "low",
+            "why": why + (" (mixed)" if call == "change" and states else ""), "summary": summary,
+            "label": (lab[:1].upper() + lab[1:]) if lab else "Value", "old_text": old, "new_segs": new_segs,
+            "detail_segs": detail, "cross": cross}
 
 
 # --- SOURCES -------------------------------------------------------------------------
@@ -308,6 +476,10 @@ def judge(text: str) -> tuple[str, str, str, float | None, float | None]:
         good = up if on_enemy else not up
         return ("buff" if good else "nerf"), "gravity: more is worse unless on enemies", "low", None, None
 
+    vp = value_parts(t)              # base + scaling, or per-tier values: judged part by part
+    if vp:
+        return vp["call"], vp["why"], vp["conf"], None, None
+
     # "X from A to B" (A and B may be ranges like 25-61 or 18m->54m, or quoted bundles: sum them)
     m = re.search(r"\bfrom\b(.+?)\bto\b(.+)$", main) or re.search(rf"({NUM}[^\d]*?)\bto\b(\s*{NUM}.*)$", main)
     if m:
@@ -384,6 +556,31 @@ def judge(text: str) -> tuple[str, str, str, float | None, float | None]:
     return "unclear", "nothing matched", "low", None, None
 
 
+def topic_of(change: str, section: str = "", call: str = "") -> str:
+    """The topic of a general change line: the first GENERAL_TOPICS pattern found in it; otherwise fixes ->
+    "ui & fixes", a line under a named section (e.g. [Items]) -> that section, anything else -> "other"."""
+    t = str(change).lower().replace("’", "'")
+    for topic, _, _, pattern in GENERAL_TOPICS:
+        if re.search(pattern, t):
+            return topic
+    if str(call).lower() == "fix":
+        return "ui & fixes"
+    section = str(section or "").strip().lower()
+    return section if section and section != "general" else "other"
+
+
+def fill_topics(df: pd.DataFrame) -> pd.DataFrame:
+    """Gives general lines without a topic one (files parsed before topics existed); topics stay lower case."""
+    if "topic" not in df.columns:
+        df["topic"] = ""
+    df["topic"] = df["topic"].fillna("").astype(str).str.strip().str.lower()
+    todo = (df["kind"] == "general") & (df["topic"] == "")
+    if todo.any():
+        df.loc[todo, "topic"] = [topic_of(r["change"], r.get("section", ""), r.get("auto", ""))
+                                 for _, r in df[todo].iterrows()]
+    return df
+
+
 def parse_notes(lines: list[str], names: dict) -> pd.DataFrame:
     heroes = names["heroes"]
     items = names["items"]
@@ -443,15 +640,21 @@ def parse_notes(lines: list[str], names: dict) -> pd.DataFrame:
             verdict, why, conf = ("nerf" if verdict == "buff" else "buff"), why + " (flipped: works against the hero)", "low"
         if kind in ("general", "mode") and verdict not in ("fix",):
             verdict, why = ("system", "general change") if kind == "general" else (verdict, why + " (mode only)")
+        # the whole line for the topic: "Unstable Rift: ..." / "Permanent Buffs: ..." name it before the colon
+        topic = topic_of(line, section, verdict) if kind == "general" else \
+            (subject.lower() if kind == "mode" else "")
         rows.append({"id": hashlib.sha1(line.encode()).hexdigest()[:10], "order": i, "section": section,
                      "kind": kind, "subject": subject, "slot": items.get(subject, "") if kind == "item" else "",
                      "ability": ability, "tier": f"T{tier.group(1)}" if tier else "", "change": change.strip(),
                      "from": a, "to": b, "auto": verdict, "why": why, "confidence": conf,
-                     "weight": "", "include": "no" if kind == "mode" else "", "note": "", "parser": verdict})
+                     "weight": "", "include": "no" if kind == "mode" else "", "note": "", "parser": verdict,
+                     "topic": topic, "topic_parser": topic,
+                     "parts": (value_parts(change) or {}).get("summary", "")})
     df = pd.DataFrame(rows)
     if len(df):
         tier_moves(df)
         apply_learned(df)
+        apply_learned_topics(df)
     if len(df):                     # "Close the Deal" / "Close The Deal": one spelling per hero ability
         first = {}
         for i, r in df.iterrows():
@@ -562,8 +765,56 @@ def apply_learned(df: pd.DataFrame) -> None:
             df.at[i, "confidence"] = "low"
 
 
+def apply_learned_topics(df: pd.DataFrame) -> None:
+    """Topics you set in earlier patches, reused for general lines worded the same (or 90%+ similar) way."""
+    path = PATCH_ROOT / LEARNED_TOPICS
+    if not path.exists():
+        return
+    import difflib
+    learned = pd.read_csv(path, dtype=str, keep_default_na=False)
+    if learned.empty:
+        return
+    by_key = {r.key: r.topic for r in learned.itertuples()}
+    for i, r in df[df["kind"] == "general"].iterrows():
+        k = text_key(r["change"])
+        topic = by_key.get(k)
+        if topic is None:
+            best, score = None, 0.0
+            for c in learned.itertuples():
+                sc = difflib.SequenceMatcher(None, k, c.key).ratio()
+                if sc > score:
+                    best, score = c, sc
+            if best is not None and score >= 0.9:
+                topic = best.topic
+        if topic:
+            df.at[i, "topic"] = df.at[i, "topic_parser"] = topic
+
+
+def learn_topics(patch_dir: Path) -> int:
+    """Add this patch's topic corrections (topic differs from topic_parser) to the learned topics."""
+    path = Path(patch_dir) / "changes.csv"
+    if not path.exists():
+        return 0
+    df = read_changes_csv(path)
+    df["topic"] = df["topic"].str.strip().str.lower()
+    fixed = df[(df["kind"] == "general") & (df["topic_parser"] != "") & (df["topic"] != "")
+               & (df["topic"] != df["topic_parser"].str.strip().str.lower())]
+    rows = pd.DataFrame({"key": fixed["change"].map(text_key), "topic": fixed["topic"],
+                         "parser": fixed["topic_parser"], "change": fixed["change"],
+                         "patch": Path(patch_dir).name, "id": fixed["id"]})
+    lp = PATCH_ROOT / LEARNED_TOPICS
+    old = pd.read_csv(lp, dtype=str, keep_default_na=False) if lp.exists() else pd.DataFrame(columns=rows.columns)
+    old = old[~((old["patch"] == Path(patch_dir).name) & ~old["id"].isin(rows["id"]))]   # un-corrected since
+    allr = pd.concat([old[~old["id"].isin(rows["id"])], rows], ignore_index=True)
+    if len(allr) or lp.exists():
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        allr.to_csv(lp, index=False)
+    return len(rows)
+
+
 def learn_from(patch_dir: Path) -> int:
-    """Add this patch's corrections (rows where your call differs from the parser's) to the learned list."""
+    """Add this patch's corrections (rows where your call differs from the parser's) to the learned list
+    (and its topic corrections to the learned topics)."""
     path = Path(patch_dir) / "changes.csv"
     if not path.exists():
         return 0
@@ -579,6 +830,7 @@ def learn_from(patch_dir: Path) -> int:
     allr = pd.concat([old[~old["id"].isin(rows["id"])], rows], ignore_index=True)
     lp.parent.mkdir(parents=True, exist_ok=True)
     allr.to_csv(lp, index=False)
+    learn_topics(patch_dir)
     return len(rows)
 
 
@@ -605,13 +857,14 @@ def write_changes(df: pd.DataFrame, out: Path, meta: dict) -> pd.DataFrame:
             if col not in old.columns or col not in df.columns:
                 continue
             prev = new_ids.map(old[col])
-            if col == "auto":
-                # your call wins if you changed it from what the parser said back then (older files have no
+            if col in ("auto", "topic"):
+                # your value wins if you changed it from what the parser said back then (older files have no
                 # parser column: then any difference from today's parse counts as your edit)
-                prev_parser = new_ids.map(old["parser"]) if "parser" in old.columns else pd.Series("", index=df.index)
+                pcol = "parser" if col == "auto" else "topic_parser"
+                prev_parser = new_ids.map(old[pcol]) if pcol in old.columns else pd.Series("", index=df.index)
                 legacy = prev_parser.fillna("") == ""
-                edited = prev.notna() & (prev != "") & np.where(legacy, prev != df["auto"], prev != prev_parser)
-                df["auto"] = np.where(edited, prev, df["auto"])
+                edited = prev.notna() & (prev != "") & np.where(legacy, prev != df[col], prev != prev_parser)
+                df[col] = np.where(edited, prev, df[col])
             else:
                 df[col] = np.where(prev.notna() & (prev != "") & (prev != df[col].astype(str)), prev, df[col])
         if "verdict" in df.columns:                  # fold the old override column into auto
@@ -631,7 +884,7 @@ def load_changes(patch_dir: Path) -> tuple[pd.DataFrame, dict]:
     path = Path(patch_dir) / "changes.csv"
     if not path.exists():
         raise FileNotFoundError(path)
-    df = read_changes_csv(path)
+    df = fill_topics(read_changes_csv(path))
     meta = json.loads((Path(patch_dir) / "patch_meta.json").read_text()) if (Path(patch_dir) / "patch_meta.json").exists() else {}
     df = df[df["include"].str.lower() != "no"].copy()
     df["final"] = np.where(df["verdict"].str.strip() != "", df["verdict"].str.strip().str.lower(),
@@ -646,7 +899,12 @@ PCT_CAP = 100.0         # one change counts at most this much (keeps e.g. 1 -> 5
 
 
 def change_pct(r) -> float:
-    """Size of one change in %: |to - from| / |from|, or the "by N%" in the text. NaN when the line has no numbers."""
+    """Size of one change in %: |to - from| / |from|, or the "by N%" in the text. NaN when the line has no numbers.
+    Scaling and tier lines: the average size of the parts that changed (each tier against the same tier before)."""
+    vp = value_parts(r.get("change", ""))
+    if vp:
+        sizes = [abs(p[4]) if p[4] is not None else PCT_CAP for p in vp["parts"] if p[3] != "same"]
+        return min(float(np.mean(sizes)), PCT_CAP) if sizes else float("nan")
     a, b = pd.to_numeric(r.get("from"), errors="coerce"), pd.to_numeric(r.get("to"), errors="coerce")
     if pd.notna(a) and pd.notna(b) and a != b:
         pct = abs(b - a) / abs(a) * 100 if a != 0 else PCT_CAP
@@ -757,8 +1015,27 @@ def sync_overall(patch_dir: Path, df: pd.DataFrame) -> Path:
 
 
 # --- CARDS -------------------------------------------------------------------------
+# Hero icons show the hero's mood: gloat icon when buffed overall, critical icon when nerfed, base otherwise.
+# icon_any picks the variant from a win rate, so these stand-in values select it.
+MOOD_WR = {1: 100.0, -1: 0.0}
+
+
+def _mood(direction) -> float | None:
+    """Win-rate stand-in for T.icon_any: +1 (buffed) -> gloat icon, -1 (nerfed) -> critical, else base."""
+    try:
+        return MOOD_WR.get(int(direction))
+    except (TypeError, ValueError):
+        return None
+
+
+def _call_dir(call: str) -> int:
+    """BUFFED / MIXED, MOSTLY BUFFED -> 1; NERFED / MIXED, MOSTLY NERFED -> -1; anything else 0."""
+    c = str(call).upper()
+    return 1 if c.endswith("BUFFED") else -1 if c.endswith("NERFED") else 0
+
+
 def _meta(meta: dict) -> T.ChartMeta:
-    label = meta.get("title") or "Patch"
+    label = re.sub(r"\s+", " ", str(meta.get("title") or "Patch")).strip()
     return T.ChartMeta(f"Patch {label}", None, source="Deadlock patch notes")
 
 
@@ -818,12 +1095,28 @@ def render_overview(summary: pd.DataFrame, kind: str, meta: dict, progress: floa
     col_w = 1 / ncols
     icon_px = int(np.clip(row_px * 0.78, 22, 54))
     font = T.fit_font_px(s["subject"], col_w * 1000 * (0.30 if ncols == 2 else 0.24), row_px * 0.5,
-                         max_px=22, min_px=11)
+                         max_px=22, min_px=11 * MIN_FONT_SCALE)
+    lab_txt = (lambda v: f"{v:.0f}%") if size else (lambda v: f"{v:g}")  # noqa: E731
+    lab_w = max([T.text_px(lab_txt(v), font * 0.85) for v in s[[bcol, ncol]].to_numpy().ravel() if v > 0] or [0]) / 1000
+    name_end = (icon_px + 12) / 1000 + max([T.text_px(n, font) for n in s["subject"]] or [0]) / 1000
+
+    def bar_geo(c):
+        """(bar centre, half bar length) for column c: the default spot, moved right and shortened when the
+        longest name plus a nerf label would otherwise reach the bars."""
+        x0 = c * col_w + (0.012 if c else 0)
+        bar_c = x0 + col_w * (0.66 if ncols == 2 else 0.62)
+        half = col_w * (0.26 if ncols == 2 else 0.30)
+        left = x0 + name_end + lab_w + 0.012                 # where the longest nerf bar's label may start
+        right = x0 + col_w - (0.012 if ncols == 2 else 0) - lab_w - 0.008
+        if bar_c - half < left or bar_c + half > right:
+            half = max(min(half, (right - left) / 2), 0.04)
+            bar_c = left + half
+        return bar_c, half
+
     for c in range(ncols):
         x0 = c * col_w + (0.012 if c else 0)
         name_x = x0 + (icon_px + 14) / 1000 if kind == "hero" else x0 + 0.02
-        bar_c = x0 + col_w * (0.66 if ncols == 2 else 0.62)
-        half = col_w * (0.26 if ncols == 2 else 0.30)
+        bar_c, half = bar_geo(c)
         ax.text(bar_c - half, -0.75, "◀ NERFS", ha="left", va="center", color=T.RED, fontsize=T.px_to_pt(13),
                 fontweight="bold", alpha=p_frame)
         ax.text(bar_c + half, -0.75, "BUFFS ▶", ha="right", va="center", color=T.GREEN, fontsize=T.px_to_pt(13),
@@ -832,13 +1125,12 @@ def render_overview(summary: pd.DataFrame, kind: str, meta: dict, progress: floa
     for i, r in s.iterrows():
         c, row = divmod(i, per_col)
         x0 = c * col_w + (0.012 if c else 0)
-        bar_c = x0 + col_w * (0.66 if ncols == 2 else 0.62)
-        half = col_w * (0.26 if ncols == 2 else 0.30)
+        bar_c, half = bar_geo(c)
         hl = highlight is None or r["subject"].lower() in highlight
         a = 1.0 if hl else 0.25
         t = T.ease_out_cubic(T.phase(p_bars, i / (len(s) + 2), i / (len(s) + 2) + 0.35))
         if kind == "hero":
-            T.add_icon(ax, T.icon_any(r["subject"], icon_px, None, a * p_frame), (x0 + icon_px / 2 / 1000 + 0.004, row))
+            T.add_icon(ax, T.icon_any(r["subject"], icon_px, None, a * p_frame, wr=_mood(r["dir"])), (x0 + icon_px / 2 / 1000 + 0.004, row))
             name_x = x0 + (icon_px + 12) / 1000
         else:
             ic = _img((icons or {}).get(r["subject"]), icon_px, a * p_frame)
@@ -951,11 +1243,11 @@ def render_closer(heroes: pd.DataFrame, items: pd.DataFrame, meta: dict, item_ic
                 hl = highlight is None or r["subject"].lower() in highlight
                 a = t * (1.0 if hl else 0.3)
                 yy = y0 + 76 + j * row_h
-                arr = T.icon_any(r["subject"], icon, color, a) if is_hero else _img(item_icons.get(r["subject"]), icon, a)
+                arr = T.icon_any(r["subject"], icon, color, a, wr=_mood(1 if c == 0 else -1)) if is_hero else _img(item_icons.get(r["subject"]), icon, a)
                 if arr is not None:
                     _place(fig, arr, cx, yy)
                 tx = cx + icon + 14
-                name_px = T.fit_font_px([r["subject"]], col_w - icon - 18, max_px=26, min_px=14)
+                name_px = T.fit_font_px([r["subject"]], col_w - icon - 18, max_px=26, min_px=14 * MIN_FONT_SCALE)
                 fig.text(tx / T.CARD_PX, 1 - (yy + icon * 0.32) / T.CARD_PX, r["subject"], color=T.TEXT,
                          fontsize=T.px_to_pt(name_px), fontweight="bold", va="center", ha="left", alpha=a)
                 bits = []
@@ -980,8 +1272,8 @@ def render_opener(summary: pd.DataFrame, meta: dict, types: dict, progress: floa
     p_icons = T.ease_out_cubic(T.phase(progress, 0.1, 0.9))
     groups = opener_groups(summary)
     fig = _blank_card()
-    title = f"PATCH {meta.get('title', '')}".upper().replace(" GAMEPLAY UPDATE", "")
-    tpx = T.fit_font_px([title], T.CARD_PX * (1 - 2 * T.MARGIN_X), max_px=62, min_px=34)
+    title = re.sub(r"\s+", " ", f"PATCH {meta.get('title', '')}".upper().replace(" GAMEPLAY UPDATE", "")).strip()
+    tpx = T.fit_font_px([title], T.CARD_PX * (1 - 2 * T.MARGIN_X), max_px=62, min_px=34 * MIN_FONT_SCALE)
     t = fig.text(T.MARGIN_X, 0.945, title, color=T.GOLD, fontsize=T.px_to_pt(tpx), fontweight="bold",
                  va="center", ha="left", alpha=p_frame)
     T._mark_header_bottom(fig, t)
@@ -1013,7 +1305,7 @@ def render_opener(summary: pd.DataFrame, meta: dict, types: dict, progress: floa
                 continue
             ax = fig.add_axes([x / T.CARD_PX, 1 - (yy + size) / T.CARD_PX, size / T.CARD_PX, size / T.CARD_PX])
             ax._no_fit = True
-            ax.imshow(T.icon_any(h, size, color, a))
+            ax.imshow(T.icon_any(h, size, color, a, wr=_mood({"BUFFED": 1, "NERFED": -1}.get(label, 0))))
             ax.axis("off")
         y += int(np.ceil(len(heroes) / per_row)) * (size + gap) + 18
     return fig
@@ -1059,6 +1351,8 @@ def _row_h(r: dict, n_lines: int, f: float) -> float:
     h = f * LABEL_GAP * n_lines + f * (ROW_GAP if not r.get("big") else ROW_GAP + 0.35)
     if r.get("big"):
         h += f * BIG_SCALE * 1.08
+    if r.get("parts"):                       # the parts' % (and the break-even) under the numbers
+        h += f * BIG_SCALE * (PART_DETAIL_TOP - 1.08) + f * PART_DETAIL_SCALE * LABEL_GAP
     return h
 
 
@@ -1184,27 +1478,84 @@ def _call_color(final: str) -> str:
 
 def _draw_big_values(fig, x_px: float, y_px: float, r: dict, f: float, width_px: float, alpha: float) -> None:
     """'1.25s -> 0.75s  -40%' in the display font: old value cream, new value and % in the call's color."""
-    big = f * BIG_SCALE
     a_s, b_s, tag = r["a"], r["b"], (r.get("tag") or "").strip("()")
-    arrow = "→"
-    sp = big * 0.22
-    total = lambda s: (T.display_px(a_s, s) + T.text_px(arrow, s * 0.8) + T.display_px(b_s, s)  # noqa: E731
-                       + (T.display_px(tag, s * PCT_TAG_SCALE) + sp * 1.6 if tag else 0) + sp * 4)
-    if total(big) > width_px:
-        big = max(f * 1.05, big * width_px / total(big))
     col = _call_color(r["final"])
+    colour = {"old": FROM_COLOR, "arrow": ARROW_COLOR, "new": col, "tag": col}.get
+    line = [(a_s + " ", "old"), ("→ ", "arrow"), (b_s, "new")]
+    big = f * BIG_SCALE
+    width = lambda s: _run_w(line, s, True) + (T.display_px(tag, s * PCT_TAG_SCALE) + s * 0.4 if tag else 0)  # noqa: E731
+    if width(big) > width_px:
+        big = max(f * 1.05, big * width_px / width(big))
     base = 1 - (y_px + big * 0.98) / T.CARD_PX       # baseline
-    x = x_px
-    T.outlined_text(fig, x / T.CARD_PX, base, a_s, big, FROM_COLOR, alpha, display=True, va="baseline", ha="left")
-    x += T.display_px(a_s, big) + sp
-    T.outlined_text(fig, x / T.CARD_PX, base + big * 0.06 / T.CARD_PX, arrow, big * 0.8, ARROW_COLOR, alpha,
-                    va="baseline", ha="left", fontweight="bold")
-    x += T.text_px(arrow, big * 0.8) + sp
-    T.outlined_text(fig, x / T.CARD_PX, base, b_s, big, col, alpha, display=True, va="baseline", ha="left")
+    x = _draw_run(fig, x_px, base, line, big, colour, alpha, display=True)
     if tag:
-        x += T.display_px(b_s, big) + sp * 1.6
-        T.outlined_text(fig, x / T.CARD_PX, base, tag, big * PCT_TAG_SCALE, col, alpha * 0.95, display=True,
-                        va="baseline", ha="left")
+        _draw_run(fig, x + big * 0.4, base, [(tag, "tag")], big * PCT_TAG_SCALE, colour, alpha * 0.95, display=True)
+
+
+PART_COLORS = {"buff": T.GREEN, "nerf": T.RED, "same": "#9aa5b1"}
+SPACE_EM = 0.3              # width of one space between pieces of a number line, x the font size
+PIECE_GAP_EM = 0.09         # extra gap between pieces drawn separately (x the font size): each piece's outline
+                            # would otherwise paint over the edge of the piece before it ("/" and "1" in 0.5/1/1.5)
+PIECE_GAP_MIN_PX = 4        # ... but at least this (card px): the outline is the same width on small text
+
+
+def _drawn_w(fig, art, text: str, size: float, display: bool) -> float:
+    """Card px width of a text piece as actually rendered (falls back to the font-table estimate). Pieces are
+    placed one after another by this, so the next one starts where the last one really ended."""
+    try:
+        w = T.text_width_frac(fig, art) * T.CARD_PX
+        if w and w > 0:
+            return w
+    except Exception:
+        pass
+    return T.display_px(text, size) if display else T.text_px(text, size)
+
+
+def _draw_run(fig, x: float, y_frac: float, pieces, size: float, color_of, alpha: float, display: bool,
+              va: str = "baseline", bold_states=()) -> float:
+    """Draws (text, state) pieces left to right from card px x. Spaces at either end of a piece become real
+    gaps (drawn text loses them), each piece starts where the one before ended. Returns the end x."""
+    gap = size * SPACE_EM
+    drawn = False
+    for txt, st in pieces:
+        core = txt.strip()
+        x += gap * (len(txt) - len(txt.lstrip()))
+        if core and drawn and txt == txt.lstrip():       # touching the piece before: leave room for the outline
+            x += max(size * PIECE_GAP_EM, PIECE_GAP_MIN_PX)
+        if core:
+            drawn = True
+            art = T.outlined_text(fig, x / T.CARD_PX, y_frac, core, size, color_of(st), alpha, display=display,
+                                  va=va, ha="left", **({"fontweight": "bold"} if st in bold_states else {}))
+            x += _drawn_w(fig, art, core, size, display)
+        x += gap * (len(txt) - len(txt.rstrip()))
+    return x
+
+
+def _run_w(pieces, size: float, display: bool) -> float:
+    """Estimated width of _draw_run's pieces before drawing (for shrinking a line to fit)."""
+    meas = T.display_px if display else T.text_px
+    return sum(meas(t.strip(), size) + size * SPACE_EM * (len(t) - len(t.strip())) + max(size * PIECE_GAP_EM, PIECE_GAP_MIN_PX)
+               for t, _ in pieces)
+
+
+def _draw_parts(fig, x_px: float, y_px: float, r: dict, f: float, width_px: float, alpha: float) -> None:
+    """'23 + 1.8/min -> 18 + 2.0/min' with every new number in its own colour (buff green, nerf red, unchanged
+    gray), and under it each part's % change and, for scaling, the break-even point."""
+    vp = r["parts"]
+    col = lambda st: PART_COLORS.get(st, FROM_COLOR if st in ("sep", "old") else  # noqa: E731
+                                     ARROW_COLOR if st == "arrow" else T.TEXT_MUTED)
+    line = [(vp["old_text"] + " ", "old"), ("→ ", "arrow")] + list(vp["new_segs"])
+    big = f * BIG_SCALE
+    if _run_w(line, big, True) > width_px:
+        big = max(f * 1.05, big * width_px / _run_w(line, big, True))
+    base = 1 - (y_px + big * 0.98) / T.CARD_PX
+    _draw_run(fig, x_px, base, line, big, col, alpha, display=True)
+    dsize = f * PART_DETAIL_SCALE
+    if _run_w(vp["detail_segs"], dsize, False) > width_px:
+        dsize *= width_px / _run_w(vp["detail_segs"], dsize, False)
+    dy = y_px + f * BIG_SCALE * PART_DETAIL_TOP
+    _draw_run(fig, x_px, 1 - dy / T.CARD_PX, vp["detail_segs"], dsize, col, alpha, display=False, va="top",
+              bold_states=tuple(PART_COLORS))
 
 
 def _draw_hero_header(fig, name: str, page: str, sub: str, badge, color: str, ring: str | None, alpha: float) -> None:
@@ -1214,7 +1565,7 @@ def _draw_hero_header(fig, name: str, page: str, sub: str, badge, color: str, ri
     iax = fig.add_axes([1 - T.MARGIN_X - size / T.CARD_PX, 1 - 12 / T.CARD_PX - size / T.CARD_PX,
                         size / T.CARD_PX, size / T.CARD_PX])
     iax._no_fit = True
-    iax.imshow(T.icon_any(name, size, ring, alpha))
+    iax.imshow(T.icon_any(name, size, ring, alpha, wr=_mood(_call_dir(badge[0]) if badge else 0)))
     iax.axis("off")
     x0 = T.MARGIN_X * T.CARD_PX
     icon_left = T.CARD_PX - x0 - size
@@ -1255,7 +1606,7 @@ def _draw_hero_header(fig, name: str, page: str, sub: str, badge, color: str, ri
     # summary under the stamp, kept clear of the name
     sy = 14 + stamp_h + 14
     sroom = max(name_left - 20 - x0, 200)
-    spx = T.fit_font_px([sub], sroom, max_px=SUMMARY_MAX_PX, min_px=14, bold=False)
+    spx = T.fit_font_px([sub], sroom, max_px=SUMMARY_MAX_PX, min_px=14 * MIN_FONT_SCALE, bold=False)
     T.outlined_text(fig, x0 / T.CARD_PX, 1 - sy / T.CARD_PX, sub, spx, T.TEXT, alpha, va="top", ha="left")
 
 
@@ -1270,7 +1621,7 @@ def _draw_plain_header(fig, title: str, sub: str, accent: str | None, alpha: flo
     tpx = min(TITLE_MAX_PX, (T.CARD_PX - 2 * x0) / max(T.display_w_per_px(title), 1e-6))
     T.outlined_text(fig, x0 / T.CARD_PX, 1 - 76 / T.CARD_PX, title, tpx, _readable(accent) if accent else T.GOLD,
                     alpha, display=True, va="baseline", ha="left", width=4)
-    spx = T.fit_font_px([sub], T.CARD_PX - 2 * x0, max_px=SUBTITLE_MAX_PX, min_px=14, bold=False)
+    spx = T.fit_font_px([sub], T.CARD_PX - 2 * x0, max_px=SUBTITLE_MAX_PX, min_px=14 * MIN_FONT_SCALE, bold=False)
     T.outlined_text(fig, x0 / T.CARD_PX, 1 - 108 / T.CARD_PX, sub, spx, T.TEXT_MUTED, alpha, va="center", ha="left")
 
 
@@ -1356,8 +1707,8 @@ def render_list(title: str, sub: str, groups: list[tuple[str, list[dict]]], meta
                 for j, line in enumerate(body):
                     T.outlined_text(fig, tx0 / T.CARD_PX, 1 - (y + j * f * LABEL_GAP) / T.CARD_PX, line, f,
                                     txt_color, a, va="top", ha="left")
-                _draw_big_values(fig, tx0, y + f * LABEL_GAP * len(body) + f * 0.05, r, f,
-                                 width_px - f * 1.6, a)
+                draw = _draw_parts if r.get("parts") else _draw_big_values
+                draw(fig, tx0, y + f * LABEL_GAP * len(body) + f * 0.05, r, f, width_px - f * 1.6, a)
             else:
                 tag = r.get("tag") or ""
                 for j, line in enumerate(body):
@@ -1378,7 +1729,9 @@ def render_list(title: str, sub: str, groups: list[tuple[str, list[dict]]], meta
 
 def value_change_tag(r) -> str:
     """"(-16.7%)" for a line with numbers (30% -> 25%): the change relative to the old value. "" without numbers,
-    from 0, or when the line already says "by N%"."""
+    from 0, or when the line already says "by N%". Scaling / tier lines show their parts' % on their own line."""
+    if value_parts(r.get("change", "")):
+        return ""
     a, b = pd.to_numeric(r.get("from"), errors="coerce"), pd.to_numeric(r.get("to"), errors="coerce")
     if pd.isna(a) or pd.isna(b) or a == b or a == 0:
         return ""
@@ -1428,8 +1781,11 @@ def _row(r) -> dict:
     text = r["change"][0].upper() + r["change"][1:]
     tag = value_change_tag(r) if SHOW_PCT else ""
     row = {"text": f"{text} {tag}" if tag else text, "tag": tag, "final": r["final"], "key": r["ability"]}
-    sv = split_values(r["change"]) if BIG_NUMBERS else None
-    if sv:
+    vp = value_parts(r["change"]) if BIG_NUMBERS else None
+    sv = None if vp else (split_values(r["change"]) if BIG_NUMBERS else None)
+    if vp:
+        row.update(big=True, label=vp["label"], parts=vp)
+    elif sv:
         row.update(big=True, label=sv[0], a=sv[1], b=sv[2])
     return row
 
@@ -1508,6 +1864,59 @@ def hero_groups_of(df: pd.DataFrame, hero: str, names: dict | None = None) -> li
     label = lambda g: f"{slots[g.lower()]}: {g}" if g.lower() in slots else g  # noqa: E731
     return [(label(g), [_row(r) for _, r in d[(d["ability"].replace("", "Base stats")) == g].iterrows()])
             for g in order]
+
+
+def topic_info(topic: str) -> tuple[str, str, int]:
+    """(card title, card name part, position) of a general topic; topics you typed yourself get a title from
+    their own words and go after the listed ones, before "ui & fixes" and "other"."""
+    topic = (topic or "other").strip().lower()
+    known = {t: (title, name) for t, title, name, _ in GENERAL_TOPICS}
+    title, name = known.get(topic, (topic.upper(), re.sub(r"[^a-z0-9]+", "_", topic).strip("_") or "other"))
+    if topic == "other":
+        title, name = "OTHER CHANGES", "other"
+    if topic in TOPIC_ORDER:
+        rank = TOPIC_ORDER.index(topic)
+    else:
+        rank = TOPIC_ORDER.index("ui & fixes") - 0.5
+    return title, name, rank
+
+
+def general_groups(gen: pd.DataFrame) -> list[tuple[str, str, str, list[tuple[str, list[dict]]]]]:
+    """General lines as card sets: (card name part, title, subtitle, groups), in TOPIC_ORDER. A topic with
+    GENERAL_OWN_CARD_MIN+ lines gets its own cards; smaller ones share "MORE SYSTEM CHANGES", one heading each."""
+    by_topic: dict[str, list[dict]] = {}
+    for _, r in gen.iterrows():
+        row = {"text": r["change"], "final": r["final"] if r["final"] in ("fix",) else "system",
+               "key": r["topic"], "tag": value_change_tag(r) if SHOW_PCT else ""}
+        vp = value_parts(r["change"]) if BIG_NUMBERS else None
+        sv = None if vp else (split_values(r["change"]) if BIG_NUMBERS else None)
+        if vp:
+            row.update(big=True, label=vp["label"], parts=vp)
+        elif sv:
+            row.update(big=True, label=sv[0], a=sv[1], b=sv[2],
+                       final=r["final"] if r["final"] in ("buff", "nerf") else "change")
+        by_topic.setdefault(r["topic"] or "other", []).append(row)
+    topics = sorted(by_topic, key=lambda t: topic_info(t)[2])
+    plural = lambda n: f"{n} change" + ("" if n == 1 else "s")  # noqa: E731
+    own = [t for t in topics if len(by_topic[t]) >= GENERAL_OWN_CARD_MIN]
+    small = [t for t in topics if t not in own]
+    sets = []
+    tail_rank = TOPIC_ORDER.index("ui & fixes")
+    for t in own:
+        if topic_info(t)[2] >= tail_rank:
+            continue
+        title, name, _ = topic_info(t)
+        sets.append((name, title, f"general changes · {plural(len(by_topic[t]))}", [("", by_topic[t])]))
+    if small:
+        heads = [(topic_info(t)[0].title().replace("'S", "'s"), by_topic[t]) for t in small]
+        sets.append(("more_changes", "MORE SYSTEM CHANGES",
+                     " · ".join(f"{h.lower()} ({len(rows)})" for h, rows in heads), heads))
+    for t in own:
+        if topic_info(t)[2] < tail_rank:
+            continue
+        title, name, _ = topic_info(t)
+        sets.append((name, title, f"general changes · {plural(len(by_topic[t]))}", [("", by_topic[t])]))
+    return sets
 
 
 def cards(data_dir: Path, **_) -> dict:
@@ -1603,26 +2012,80 @@ def cards(data_dir: Path, **_) -> dict:
                                         min_font=ITEM_MIN_FONT, max_font=ITEM_MAX_FONT))
     gen = df[df["kind"] == "general"]
     if len(gen):
-        rows = []
-        for _, r in gen.iterrows():
-            row = {"text": r["change"], "final": r["final"] if r["final"] in ("fix",) else "system", "key": "",
-                   "tag": value_change_tag(r) if SHOW_PCT else ""}
-            sv = split_values(r["change"]) if BIG_NUMBERS else None
-            if sv:
-                row.update(big=True, label=sv[0], a=sv[1], b=sv[2], final=r["final"] if r["final"] in ("buff", "nerf") else "change")
-            rows.append(row)
-        gpages = _paginate([("", rows)], LIST_H_PX["other"])
-        for p, g in enumerate(gpages, 1):
-            out[f"patch_general_{p}"] = (lambda progress=1.0, highlight=None, g=g, p=p, total=len(gpages):
-                                         render_list("GENERAL CHANGES", "map, economy and system changes", g,
-                                                     meta, progress, highlight,
-                                                     page=f"({p}/{total})" if total > 1 else ""))
+        for name, title, sub, groups in general_groups(gen):
+            gpages = _paginate(groups, LIST_H_PX["other"])
+            for p, g in enumerate(gpages, 1):
+                key = f"patch_general_{name}" + (f"_{p}" if len(gpages) > 1 else "")
+                out[key] = (lambda progress=1.0, highlight=None, g=g, p=p, total=len(gpages), title=title, sub=sub:
+                            render_list(title, sub, g, meta, progress, highlight, max_font=TOPIC_MAX_FONT,
+                                        page=f"({p}/{total})" if total > 1 else ""))
     for name, draw in out.items():          # text cards reveal line by line: give animate.py their pace
         groups = getattr(draw, "__defaults__", None) and next(
             (d for d in draw.__defaults__ if isinstance(d, list) and d and isinstance(d[0], tuple)), None)
         if groups:
             draw.build_s = list_build_s(groups)
     return out
+
+
+OVERLAP_SHARE = 0.15        # two texts overlap when they share more than this much of the smaller one's box
+TOUCH_PX = 3                # ... or, side by side on one line, are closer than this (output px): their outlines
+                            # (not part of the text box) then paint over each other
+
+def find_overlaps(fig, min_share: float = OVERLAP_SHARE) -> list[tuple[str, str, float]]:
+    """Texts on a finished card whose boxes overlap: [(text a, text b, share of the smaller box)]. The same
+    text drawn twice in the same place (an outline under its fill) doesn't count."""
+    try:
+        renderer = fig.canvas.get_renderer()
+    except Exception:
+        return []
+    boxes = []
+    for t in list(fig.texts) + [t for ax in fig.axes for t in ax.texts]:
+        txt = t.get_text().strip()
+        if not txt or not t.get_visible() or (t.get_alpha() is not None and t.get_alpha() < 0.05):
+            continue
+        try:
+            bb = t.get_window_extent(renderer)
+        except Exception:
+            continue
+        if bb.width > 1 and bb.height > 1:
+            boxes.append((txt, bb))
+    out, seen = [], set()
+    for i, (ta, a) in enumerate(boxes):
+        for tb, b in boxes[i + 1:]:
+            w = min(a.x1, b.x1) - max(a.x0, b.x0)
+            h = min(a.y1, b.y1) - max(a.y0, b.y0)
+            same_line = h > 0.6 * min(a.height, b.height)
+            if same_line and -TOUCH_PX < w <= 0 and (ta, tb) not in seen:     # side by side, a hair apart
+                seen.add((ta, tb))
+                out.append((ta, tb, 0.0))
+                continue
+            if w <= 0 or h <= 0:
+                continue
+            if ta == tb and abs(a.x0 - b.x0) < 2 and abs(a.y0 - b.y0) < 2:
+                continue
+            share = w * h / min(a.width * a.height, b.width * b.height)
+            key = (ta, tb)
+            if share > min_share and key not in seen:
+                seen.add(key)
+                out.append((ta, tb, share))
+    return out
+
+
+def with_overlap_check(cards_: dict) -> tuple[dict, list]:
+    """Wraps every card's draw so the finished card (progress 1) is checked for overlapping text; the problems
+    collect in the returned list as (card, text a, text b, share)."""
+    problems = []
+
+    def wrap(name, draw):
+        def checked(progress=1.0, highlight=None):
+            fig = draw(progress, highlight)
+            if progress >= 1:
+                problems.extend((name, a, b, sh) for a, b, sh in find_overlaps(fig))
+            return fig
+        if hasattr(draw, "build_s"):
+            checked.build_s = draw.build_s
+        return checked
+    return {n: wrap(n, d) for n, d in cards_.items()}, problems
 
 
 def insights(data_dir: Path, **_) -> list[Insight]:
@@ -1660,6 +2123,19 @@ def review(patch_dir: Path) -> None:
         print(f"  [{r['id']}] {r['auto'].upper():8s} {who}: {r['change']}\n             ({r['why']})")
     counts = df[df["include"].str.lower() != "no"].groupby(["kind", "auto"]).size().unstack(fill_value=0)
     print("\nCalls by kind:\n" + counts.to_string())
+    gen = fill_topics(df)
+    gen = gen[(gen["kind"] == "general") & (gen["include"].str.lower() != "no")]
+    if len(gen):
+        print("\nGeneral changes by topic (fix the topic column where it's wrong; "
+              f"under {GENERAL_OWN_CARD_MIN} lines = a heading on the shared card):")
+        for topic in sorted(gen["topic"].unique(), key=lambda t: topic_info(t)[2]):
+            g = gen[gen["topic"] == topic]
+            print(f"  {topic:20s} {len(g):3d}   e.g. {g['change'].iloc[0][:70]}")
+        other = gen[gen["topic"] == "other"]
+        if len(other):
+            print("\n  Lines with no topic (\"other\"):")
+            for _, r in other.iterrows():
+                print(f"    [{r['id']}] {r['change'][:100]}")
 
 
 def shift_warning(patch_dir: Path) -> None:
@@ -1682,14 +2158,23 @@ def lessons() -> None:
     lp = PATCH_ROOT / LEARNED
     if not lp.exists():
         print("No corrections saved yet.")
-        return
-    d = pd.read_csv(lp, dtype=str, keep_default_na=False)
-    d["rule"] = d["rule"].str.replace(r"^learned.*", "learned from an earlier review", regex=True)
-    print(f"{len(d)} corrections across {d['patch'].nunique()} patch(es)\n")
-    for rule, g in sorted(d.groupby("rule"), key=lambda x: -len(x[1])):
-        print(f"{len(g):3d} x  {rule}")
-        for r in g.head(4).itertuples():
-            print(f"        {r.parser:>7s} -> {r.call:<7s} {r.subject}: {r.change[:80]}")
+    else:
+        d = pd.read_csv(lp, dtype=str, keep_default_na=False)
+        d["rule"] = d["rule"].str.replace(r"^learned.*", "learned from an earlier review", regex=True)
+        print(f"{len(d)} corrections across {d['patch'].nunique()} patch(es)\n")
+        for rule, g in sorted(d.groupby("rule"), key=lambda x: -len(x[1])):
+            print(f"{len(g):3d} x  {rule}")
+            for r in g.head(4).itertuples():
+                print(f"        {r.parser:>7s} -> {r.call:<7s} {r.subject}: {r.change[:80]}")
+    tp = PATCH_ROOT / LEARNED_TOPICS
+    if tp.exists():
+        d = pd.read_csv(tp, dtype=str, keep_default_na=False)
+        if len(d):
+            print(f"\n{len(d)} topic corrections (add a keyword to GENERAL_TOPICS for the common ones):\n")
+            for (frm, to), g in sorted(d.groupby(["parser", "topic"]), key=lambda x: -len(x[1])):
+                print(f"{len(g):3d} x  {frm} -> {to}")
+                for r in g.head(3).itertuples():
+                    print(f"        {r.change[:90]}")
 
 
 def main() -> int:
@@ -1743,8 +2228,16 @@ def main() -> int:
             old.unlink()
         learn_from(args.patch_dir)
         sync_overall(args.patch_dir, load_changes(args.patch_dir)[0])
-        saved = T.save_cards(cards(args.patch_dir), args.patch_dir / "graphs", args.progress)
+        checked, problems = with_overlap_check(cards(args.patch_dir))
+        saved = T.save_cards(checked, args.patch_dir / "graphs", args.progress)
         print(f"Saved {len(saved)} cards to {args.patch_dir / 'graphs'}")
+        if problems:
+            print(f"\n  [!] Overlapping text on {len({p[0] for p in problems})} card(s):")
+            for card, a, b, sh in problems:
+                how = f"{sh:.0%} of the smaller one" if sh else "touching: outlines overlap"
+                print(f"      {card}: {a[:40]!r} and {b[:40]!r} ({how})")
+        else:
+            print("  No overlapping text found.")
     return 0
 
 

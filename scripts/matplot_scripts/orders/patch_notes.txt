@@ -8,14 +8,16 @@
 # options: a-z = sort this group alphabetically (default: the order you recorded them).
 # Cards that match no line go at the end, in recording order.
 patch_opener          | Intro
+# general changes: one chapter per topic card set (patch_general_economy -> "General: Economy");
+# the topics play in the order you recorded them
+patch_general_*       | General: {name}
+patch_heroes          | Hero changes overview
+patch_heroes_size     | How big were the hero changes
+patch_hero_*          | {name}            | a-z
 patch_items           | Item changes overview
 patch_items_size      | How big were the item changes
 patch_items_weapon*   | Weapon items
 patch_items_vitality* | Vitality items
 patch_items_spirit*   | Spirit items
 patch_items_*         | Other items
-patch_heroes          | Hero changes overview
-patch_heroes_size     | How big were the hero changes
-patch_hero_*          | {name}            | a-z
-patch_general*        | General changes
 patch_closer          | Winners & losers
