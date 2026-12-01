@@ -28,7 +28,10 @@ Cards (in this order for a video):
 
 Names, ability slot numbers and icons come from assets/game_names.json, written by
 scripts/ingest_scripts/ingest_game_assets.py (run it once, and after patches that add heroes or items).
-To fix or add an ability number by hand, put hero,slot,ability rows in assets/ability_slots.csv.
+To fix or add an ability number by hand, put hero,slot,ability rows in assets/ability_slots.csv (an optional
+icon column too). Another form's abilities: slot 1L-4L for the ability that replaces 1-4 (any letter, one per form),
+gunL for its weapon, e.g. "Silver,1L,Go For The Throat" and "Silver,gunL,Lycan Claws". Icon files named the same way
+(assets/ability_icons/Silver/1L_go_for_the_throat.png) number the ability with no csv row needed.
 
 Corrections (changes.csv, edit in any spreadsheet app; re-parsing keeps them, matched by the id column):
     auto      the call: buff / nerf / rework / change / fix. Overwrite it where the parser is wrong
@@ -90,11 +93,12 @@ ITEMS_URL = "https://api.deadlock-api.com/v1/assets/items?language=english"
 PATCH_ROOT = T.PROJECT_ROOT / "patches"
 MODE_SUBJECTS = {"street brawl", "hero labs", "sandbox", "coop", "bot match", "brawl"}
 # columns you may edit in changes.csv; re-parsing keeps your edits ("verdict" is the older override column)
-EDITABLE = ["auto", "topic", "change", "subject", "ability", "weight", "include", "note", "verdict"]
+# "clip": the gameplay clip(s) the patch video shows for this line (part of a clip's name, ";" for several)
+EDITABLE = ["auto", "topic", "change", "subject", "ability", "weight", "include", "note", "verdict", "clip"]
 CSV_FIRST = ["subject", "ability", "topic", "auto", "change", "from", "to", "parts", "why"]   # column order in changes.csv
 # order used to read a changes.csv that lost its header row (e.g. saved without it from a spreadsheet)
 CSV_ORDER = CSV_FIRST + ["id", "order", "section", "kind", "slot", "tier", "confidence", "verdict", "weight",
-                         "include", "note", "parser", "topic_parser"]
+                         "include", "note", "parser", "topic_parser", "clip", "patch"]
 LEARNED = "_learned.csv"     # every correction you've made, across patches (in the patches folder)
 LEARNED_TOPICS = "_learned_topics.csv"     # every topic you corrected, across patches
 VERDICTS = ["buff", "nerf", "rework", "change", "fix", "unclear"]
@@ -112,26 +116,27 @@ GENERAL_TOPICS = [
     ("rejuvenator", "REJUVENATOR", "rejuvenator", r"\brejuv"),
     ("midboss", "MID-BOSS", "mid_boss", r"\bmid-? ?boss"),
     ("haunts", "HAUNTS", "haunts", r"\bhaunt"),
-    ("permanent buffs", "PERMANENT BUFFS", "permanent_buffs", r"\bpermanent buffs?\b"),
+    ("permanent buffs", "PERMANENT BUFFS", "permanent_buffs", r"\bpermanent (stat )?buffs?\b|golden statues?"),
     ("unstable rift", "UNSTABLE RIFT", "unstable_rift", r"\bunstable rift\b"),
     ("sinner's sacrifice", "SINNER'S SACRIFICE", "sinners_sacrifice", r"\bsinner'?s sacrifice\b"),
     ("economy", "ECONOMY & SOULS", "economy",
      r"\bsouls?\b|\bbounty\b|net worth|\bcrates?\b|first kill|comeback|\bgold\b"),
     ("troopers", "TROOPERS", "troopers", r"\btroopers?\b"),
-    ("map pickups", "MAP PICKUPS", "map_pickups", r"health snacks?|healing orbs?|\bbreakables?\b|\burns?\b|"
-                                                  r"power[- ]?ups?"),
+    ("health snacks", "HEALTH SNACKS", "health_snacks", r"health snacks?|healing orbs?|\bbreakables?\b|\burns?\b|"
+                                                        r"power[- ]?ups?|bridge buffs?"),
     ("ui & fixes", "UI & FIXES", "fixes_and_interface", _UI),
     ("hero base stats", "HERO BASE STATS", "hero_base_stats", r"\bbase (health|stats?)\b|\bper boon\b|\bboons?\b"),
     ("damage rules", "DAMAGE RULES", "damage_rules", r"damage amps?|damage penalt\w*|damage reductions?|\bdiminishing"),
     ("movement", "MOVEMENT & MELEE", "movement",
-     r"\bair (jumps?|dash\w*)|bunny ?hops?|\bheavy melee\b|\bledge\b|\bzipline|\bropes?\b|\bstamina\b|\bdash\w*|"
+     r"\bair (jumps?|dash\w*)|bunny ?hops?|\bb[- ]?hops?\b|\bheavy melee\b|\bledge\b|\bzipline|\bropes?\b|\bstamina\b|\bdash\w*|"
      r"\bslide\b|knockbacks?|\bteleport\w*|\blaunch\w*"),
 ]
 # Lines no rule matches: fixes -> "ui & fixes"; lines in a named section (e.g. under [Items]) -> that section;
 # the rest -> "other". Cards appear in this order (topics not listed go before "ui & fixes"):
 TOPIC_ORDER = ["hero base stats", "economy", "troopers", "haunts", "midboss", "rejuvenator", "unstable rift",
-               "sinner's sacrifice", "permanent buffs", "map pickups", "damage rules", "movement", "ui & fixes",
+               "sinner's sacrifice", "permanent buffs", "health snacks", "damage rules", "movement", "ui & fixes",
                "other"]
+TOPIC_ALIASES = {"map pickups": "health snacks"}   # old topic names (in older changes.csv files) -> current
 GENERAL_OWN_CARD_MIN = 3     # topics with fewer lines share one "MORE SYSTEM CHANGES" card, each under a heading
 TOPIC_MAX_FONT = 40          # topic cards hold fewer lines than the old all-in-one card: allow bigger text
 
@@ -176,6 +181,7 @@ HERO_ICON_PX = 165          # hero portrait, top right
 HERO_NAME_PX = 129          # height of the hero name logo, left of the portrait (display-font name if no logo)
 STAMP_PX = 51               # BUFFED / NERFED stamp, top left
 SUMMARY_MAX_PX = 30         # "2 buffs (avg 14%) · 0 nerfs  ·  card 1/2" under the stamp (shrinks to fit) ...
+PAGE_TAG_PX = 22            # "1/2" in the bottom right corner of a hero card that runs over several cards
 SUMMARY_MIN_GOOD_PX = 22    # ... and the name logo is narrowed so the summary fits at least this big
 NAME_MIN_W_PX = 300         # but the name always gets at least this much width
 # Item / general card header:
@@ -303,8 +309,9 @@ def value_parts(text: str) -> dict | None:
             detail += ([("/", "text")] if k else []) + [(_pct_s(p[4]), p[3])]
     else:                             # "base 23→18 (-22%) · per min 1.8→2 (+11%) · break-even: 25 min"
         summary = " · ".join(f"{n} {x:g}→{y:g} ({_pct_s(p)})" for n, x, y, _, p in parts) + (f" · {cross}" if cross else "")
-        for k, (n, _, _, st, p) in enumerate(parts):
-            detail += [(("  ·  " if k else "") + n + " ", "text"), (_pct_s(p), st)]
+        # card: "base: -22%  ·  +11%/min  ·  break-even: 25 min"
+        detail = [("base: ", "text"), (_pct_s(parts[0][4]), parts[0][3]), ("  ·  ", "text"),
+                  (_pct_s(parts[1][4]), parts[1][3]), (f"/{unit}", "text")]
     if cross:
         detail.append(("  ·  " + cross, "text"))
     lab = re.split(r"\bfrom\b", str(text), maxsplit=1, flags=re.I)[0].strip()
@@ -357,6 +364,49 @@ def html_to_lines(text: str) -> list[str]:
 GAME_NAMES = T.ASSETS_BASE / "game_names.json"      # written by ingest_game_assets.py
 
 
+# Ability slots: "1".."4" for the base form; a digit + a letter for the ability that replaces it in another form
+# ("1L" = Silver's Go For The Throat, which replaces ability 1 while she's in Lycan form); "gun" + a letter for a
+# form's weapon ("gunL" = Lycan Claws). The same prefixes name clips (1L_go_for_the_throat_no_hud.mp4) and icons
+# (assets/ability_icons/Silver/1L_go_for_the_throat.png).
+SLOT_RE = re.compile(r"^(?:(?P<n>[1-4])|(?P<gun>gun))(?P<form>[a-z]?)$", re.I)
+SLOT_PREFIX = re.compile(r"^(?P<slot>[1-4][a-z]?|gun[a-z]?)(?:_|$)", re.I)
+
+
+def slot_norm(v) -> str | None:
+    """"1", "1L", "gun", "gunL" (or None) from an int, "4.0", "1l", "GunL"..."""
+    t = str(v).strip()
+    t = re.sub(r"\.0$", "", t)
+    m = SLOT_RE.match(t)
+    if not m:
+        return None
+    return (m.group("n") or "gun") + m.group("form").upper()
+
+
+def slot_sort(slot) -> tuple:
+    """Base form first (gun, 1, 2, 3, 4), then each other form in letter order (gunL, 1L, 2L, 3L, 4L)."""
+    s = slot_norm(slot) if slot is not None else None
+    if s is None:
+        return ("~", 9)
+    m = SLOT_RE.match(s)
+    return (m.group("form"), 0 if m.group("gun") else int(m.group("n")))
+
+
+def slot_label(slot, ability: str) -> str:
+    """Card heading: "4: Feed The Birds", "1L: Go For The Throat"; a weapon keeps just its name (Lycan Claws)."""
+    s = slot_norm(slot) if slot is not None else None
+    return ability if s is None or s.lower().startswith("gun") else f"{s}: {ability}"
+
+
+def group_sort(g: str, slots: dict) -> tuple:
+    """Order of a hero's groups: Base stats, Gun, abilities 1-4, then other forms (gunL, 1L...), unknown last."""
+    if g == "Base stats":
+        return (0, "", 0)
+    if g == "Gun":
+        return (1, "", 0)
+    form, n = slot_sort(slots.get(g.lower()))
+    return (2, form, n)
+
+
 def _normalize_names(raw: dict) -> dict:
     """Accepts game_names.json (abilities with slots/icons) or the older plain cache; returns
     {heroes, abilities: hero -> [names], slots: hero -> {name.lower(): slot},
@@ -369,8 +419,8 @@ def _normalize_names(raw: dict) -> dict:
                 out["abilities"].setdefault(hero, []).append(a)
                 continue
             out["abilities"].setdefault(hero, []).append(a["name"])
-            if a.get("slot"):
-                out["slots"].setdefault(hero, {})[a["name"].lower()] = int(a["slot"])
+            if a.get("slot") and slot_norm(a["slot"]):
+                out["slots"].setdefault(hero, {})[a["name"].lower()] = slot_norm(a["slot"])
             if a.get("icon"):
                 out["ability_icons"].setdefault(hero, {})[a["name"].lower()] = str(T.PROJECT_ROOT / a["icon"])
     for name, it in (raw.get("items") or {}).items():
@@ -382,13 +432,36 @@ def _normalize_names(raw: dict) -> dict:
             out["items"][name] = str(it or "").lower()
     override = next((p for p in (T.ASSETS_BASE / "ability_slots.csv", PATCH_ROOT / "ability_slots.csv") if p.exists()),
                     None)
-    if override is not None:                     # hero,slot,ability rows you maintain by hand win
-        for row in pd.read_csv(override, dtype=str).fillna("").itertuples():
-            if row.hero and row.ability and str(row.slot).isdigit():
-                out["abilities"].setdefault(row.hero, [])
-                if row.ability not in out["abilities"][row.hero]:
-                    out["abilities"][row.hero].append(row.ability)
-                out["slots"].setdefault(row.hero, {})[row.ability.lower()] = int(row.slot)
+    # icon files named by slot (ability_icons/<hero>/1L_go_for_the_throat.png): number abilities the game data
+    # doesn't have, e.g. a transformation's abilities
+    icon_root = T.ASSETS_BASE / "ability_icons"
+    if icon_root.is_dir():
+        for hdir in icon_root.iterdir():
+            hero = next((h for h in out["heroes"] if re.sub(r"\W", "", h.lower()) == re.sub(r"\W", "", hdir.name.lower())),
+                        hdir.name)
+            for f in sorted(hdir.glob("*.png")) if hdir.is_dir() else []:
+                m = SLOT_PREFIX.match(f.stem)
+                if not m or not f.stem[m.end():]:
+                    continue
+                slot = slot_norm(m.group("slot"))
+                words = f.stem[m.end():].replace("_", " ").strip()
+                known = out["abilities"].setdefault(hero, [])
+                name = _match_name(words, known) or _close_name(words, known) or words.title()
+                if name not in known:
+                    known.append(name)
+                out["slots"].setdefault(hero, {}).setdefault(name.lower(), slot)
+                out["ability_icons"].setdefault(hero, {}).setdefault(name.lower(), str(f))
+    if override is not None:                     # hero,slot,ability[,icon] rows you maintain by hand win
+        for row in pd.read_csv(override, dtype=str).fillna("").to_dict("records"):
+            slot = slot_norm(row.get("slot", ""))
+            if row.get("hero") and row.get("ability") and slot:
+                hero, ab = row["hero"], row["ability"]
+                out["abilities"].setdefault(hero, [])
+                if ab not in out["abilities"][hero]:
+                    out["abilities"][hero].append(ab)
+                out["slots"].setdefault(hero, {})[ab.lower()] = slot
+                if row.get("icon"):
+                    out["ability_icons"].setdefault(hero, {})[ab.lower()] = str(T.PROJECT_ROOT / row["icon"])
     return out
 
 
@@ -439,6 +512,34 @@ def _match_name(text: str, names, prefix_ok: bool = False) -> str | None:
         if len(hits) == 1:
             return hits[0]
     return None
+
+
+def _close_name(text: str, names, cutoff: float = 0.85) -> str | None:
+    """The known name a misspelling means ("Shadow Tranformation" -> "Shadow Transformation"), if one is close."""
+    import difflib
+    names = list(names)
+    hit = difflib.get_close_matches(str(text).strip().lower(), [n.lower() for n in names], n=1, cutoff=cutoff)
+    return next((n for n in names if n.lower() == hit[0]), None) if hit else None
+
+
+def canon_abilities(df: pd.DataFrame, names: dict | None = None) -> pd.DataFrame:
+    """One spelling per hero ability, so all its lines land in one group: typos (Valve's or yours) and case
+    differences become the game's name when one is close, else the spelling most of that hero's lines use."""
+    known = (names or {}).get("abilities", {})
+    for hero, d in df[df["kind"] == "hero"].groupby("subject"):
+        spellings = [a for a in d["ability"].value_counts().index if a]
+        fixed = {}
+        for a in spellings:
+            game = _match_name(a, known.get(hero, [])) or _close_name(a, known.get(hero, []))
+            if game is None:                    # not a game name: join a more common close spelling of this hero's
+                more = spellings[:spellings.index(a)]           # only the spellings used on more lines
+                game = next((b for b in more if b not in fixed and _close_name(a, [b])), None)
+            if game and game != a:
+                fixed[a] = game
+        if fixed:
+            idx = d.index[d["ability"].isin(fixed)]
+            df.loc[idx, "ability"] = df.loc[idx, "ability"].map(fixed)
+    return df
 
 
 def _nums(s: str) -> list[float]:
@@ -573,7 +674,7 @@ def fill_topics(df: pd.DataFrame) -> pd.DataFrame:
     """Gives general lines without a topic one (files parsed before topics existed); topics stay lower case."""
     if "topic" not in df.columns:
         df["topic"] = ""
-    df["topic"] = df["topic"].fillna("").astype(str).str.strip().str.lower()
+    df["topic"] = df["topic"].fillna("").astype(str).str.strip().str.lower().replace(TOPIC_ALIASES)
     todo = (df["kind"] == "general") & (df["topic"] == "")
     if todo.any():
         df.loc[todo, "topic"] = [topic_of(r["change"], r.get("section", ""), r.get("auto", ""))
@@ -625,7 +726,7 @@ def parse_notes(lines: list[str], names: dict) -> pd.DataFrame:
                 hit = next((a for a in known if rest.lower().startswith(a.lower() + " ")), None)
                 if hit:
                     ability, change = hit, rest[len(hit):].strip()
-            known_hit = _match_name(ability, known) if ability else None
+            known_hit = (_match_name(ability, known) or _close_name(ability, known)) if ability else None
             ability = known_hit or ability
             if re.fullmatch(r"(?i)gun|weapon", ability or ""):
                 ability = "Gun"
@@ -885,6 +986,10 @@ def load_changes(patch_dir: Path) -> tuple[pd.DataFrame, dict]:
     if not path.exists():
         raise FileNotFoundError(path)
     df = fill_topics(read_changes_csv(path))
+    try:
+        df = canon_abilities(df, load_names(online=False))
+    except Exception:
+        df = canon_abilities(df)
     meta = json.loads((Path(patch_dir) / "patch_meta.json").read_text()) if (Path(patch_dir) / "patch_meta.json").exists() else {}
     df = df[df["include"].str.lower() != "no"].copy()
     df["final"] = np.where(df["verdict"].str.strip() != "", df["verdict"].str.strip().str.lower(),
@@ -1034,6 +1139,19 @@ def _call_dir(call: str) -> int:
     return 1 if c.endswith("BUFFED") else -1 if c.endswith("NERFED") else 0
 
 
+def dates_label(meta: dict) -> str:
+    """The patch date(s) for a card: "Nov 26", or for merged patches "Nov 26 & 29" / "Nov 26, 29 & 30" /
+    "Nov 30 & Dec 2" (the month written once per run of same-month dates)."""
+    days = list(meta.get("patches") or [patch_label(meta, Path(""))])
+    days = [d for d in days if d] or [str(meta.get("title") or "")]
+    out, month = [], None
+    for d in days:
+        m = re.match(r"([A-Z][a-z]{2}) (\d{1,2})$", d)
+        out.append(m.group(2) if m and m.group(1) == month else d)
+        month = m.group(1) if m else None
+    return out[0] if len(out) == 1 else ", ".join(out[:-1]) + " & " + out[-1]
+
+
 def _meta(meta: dict) -> T.ChartMeta:
     label = re.sub(r"\s+", " ", str(meta.get("title") or "Patch")).strip()
     return T.ChartMeta(f"Patch {label}", None, source="Deadlock patch notes")
@@ -1086,7 +1204,7 @@ def render_overview(summary: pd.DataFrame, kind: str, meta: dict, progress: floa
     sub = (f"{len(s)} {what.lower()} changed · {nb} buffed · {nn} nerfed · "
            f"{len(s) - nb - nn} mixed or reworked")
     fig, ax = T.new_table_card()
-    T.draw_header(fig, f"{what}: HOW BIG WERE THE CHANGES" if size else f"{what}: BUFFS & NERFS", sub, alpha=p_frame)
+    T.draw_header(fig, f"{what}: CHANGE SIZE" if size else f"{what}: BUFFS & NERFS", sub, alpha=p_frame)
     T.draw_footer(fig, _meta(meta), alpha=p_frame)
     ncols = 1 if len(s) <= 15 else 2
     per_col = int(np.ceil(len(s) / ncols)) or 1
@@ -1157,9 +1275,8 @@ def render_overview(summary: pd.DataFrame, kind: str, meta: dict, progress: floa
         if r["rework"]:
             ax.text(bar_c, row, "◆", ha="center", va="center", color=T.GOLD, fontsize=T.px_to_pt(font * 1.1),
                     alpha=a * t, zorder=6)
-    note = (f"bar = average size of its buffs / nerfs (|to - from| / from, capped at {PCT_CAP:.0f}%; lines "
-            "without numbers aren't counted)" if size else "bar length = number of changes (or their weights, if set)")
-    ax.text(0, per_col - 0.5 + 0.45, note + "  ·  ◆ = rework" +
+    note = "avg % change" if size else "number of changes"
+    ax.text(0, per_col - 0.5 + 0.45, note + "  ·  ◆ rework" +
             ("  ·  dot = item slot (weapon / vitality / spirit)" if kind == "item" and not icons else ""),
             ha="left", va="center", color=T.TEXT_MUTED, fontsize=T.px_to_pt(13), alpha=p_frame)
     return fig
@@ -1213,7 +1330,7 @@ def render_closer(heroes: pd.DataFrame, items: pd.DataFrame, meta: dict, item_ic
     highlight = {h.lower() for h in highlight} if highlight else None
     p_frame = T.ease_out_cubic(T.phase(progress, 0, 0.12))
     fig = _blank_card()
-    T.draw_header(fig, "WINNERS & LOSERS", f"Patch {meta.get('title', '')} · most buffed and nerfed overall",
+    T.draw_header(fig, "WINNERS & LOSERS", dates_label(meta),
                   alpha=p_frame)
     T.draw_footer(fig, _meta(meta), alpha=p_frame)
     top = (1 - fig._content_top) * T.CARD_PX + 20
@@ -1587,8 +1704,9 @@ def _draw_hero_header(fig, name: str, page: str, sub: str, badge, color: str, ri
         stamp_right = x0 + T.display_px(label, spx_) + 2 * pad
     # name logo (or display-font name) between the stamp / summary and the portrait, right-aligned; it gets
     # whatever the summary (at SUMMARY_MIN_GOOD_PX) leaves, but at least NAME_MIN_W_PX
-    if page:
-        sub = f"{sub}  ·  card {page}"
+    if page:                                  # card number: small tag in the bottom right corner
+        T.outlined_text(fig, 1 - T.MARGIN_X, T.FOOTER_LINE_Y + 14 / T.CARD_PX, page, PAGE_TAG_PX, T.TEXT_MUTED, alpha,
+                        va="bottom", ha="right")
     left_block = max(stamp_right - x0, T.text_px(sub, SUMMARY_MIN_GOOD_PX))
     room = max(right - (x0 + left_block + 30), NAME_MIN_W_PX)
     art = T.name_art(name, HERO_NAME_PX, int(room))
@@ -1621,6 +1739,8 @@ def _draw_plain_header(fig, title: str, sub: str, accent: str | None, alpha: flo
     tpx = min(TITLE_MAX_PX, (T.CARD_PX - 2 * x0) / max(T.display_w_per_px(title), 1e-6))
     T.outlined_text(fig, x0 / T.CARD_PX, 1 - 76 / T.CARD_PX, title, tpx, _readable(accent) if accent else T.GOLD,
                     alpha, display=True, va="baseline", ha="left", width=4)
+    if not sub:                                # topic cards: the title says it all
+        return
     spx = T.fit_font_px([sub], T.CARD_PX - 2 * x0, max_px=SUBTITLE_MAX_PX, min_px=14 * MIN_FONT_SCALE, bold=False)
     T.outlined_text(fig, x0 / T.CARD_PX, 1 - 108 / T.CARD_PX, sub, spx, T.TEXT_MUTED, alpha, va="center", ha="left")
 
@@ -1721,9 +1841,6 @@ def render_list(title: str, sub: str, groups: list[tuple[str, list[dict]]], meta
                         T.outlined_text(fig, tx, ly, tag, f, _call_color(r["final"]), a, va="top", ha="left",
                                         fontweight="bold")
             y += _row_h(r, len(body), f)
-    if not fits:
-        fig.text(0.5, T.FOOTER_LINE_Y + 0.01, "(more on the next card)", color=T.TEXT_MUTED, ha="center",
-                 va="bottom", fontsize=T.px_to_pt(12), alpha=p_frame)
     return fig
 
 
@@ -1777,10 +1894,42 @@ def split_values(text: str) -> tuple[str, str, str] | None:
     return label, a_s, b_s
 
 
+def merged_chain(r) -> dict | None:
+    """A merged line (a stat changed in several patches) as a step-by-step chain for the card:
+    "Hero Lifesteal: 75% → 90% (Nov 26) → 70% (Nov 29) → 60% (Nov 30)", plus its net start and end values.
+    None for every other line. The CSV keeps the longer wording, which the next merge reads."""
+    sp = _stat_parts(r.get("change", ""))
+    if not sp:
+        return None
+    steps, rest = _history(sp[4])
+    if not steps:
+        return None
+    last = re.split(r"\s*\+\s*", str(r.get("patch") or ""))[-1].strip()
+    chain = " → ".join([sp[2]] + [f"{v} ({p})" for v, p in steps] + [f"{sp[3]}" + (f" ({last})" if last else "")])
+    head = sp[1][:1].upper() + sp[1][1:]
+    return {"label": f"{head}: {chain}" + (f" {rest}" if rest else ""), "a": sp[2], "b": sp[3],
+            "back": _num(sp[2]) == _num(sp[3])}
+
+
+def _merged_row(r, row: dict) -> bool:
+    """Turns row into the chain form if r is a merged line: net "75% → 60%" as the big numbers with the chain
+    as their label; a stat that ended where it started ("back to") is just the chain. True if it was one."""
+    mc = merged_chain(r) if BIG_NUMBERS else None
+    if not mc:
+        return False
+    if mc["back"]:
+        row.update(text=mc["label"], tag="")
+    else:
+        row.update(big=True, label=mc["label"], a=mc["a"], b=mc["b"])
+    return True
+
+
 def _row(r) -> dict:
     text = r["change"][0].upper() + r["change"][1:]
     tag = value_change_tag(r) if SHOW_PCT else ""
     row = {"text": f"{text} {tag}" if tag else text, "tag": tag, "final": r["final"], "key": r["ability"]}
+    if _merged_row(r, row):
+        return row
     vp = value_parts(r["change"]) if BIG_NUMBERS else None
     sv = None if vp else (split_values(r["change"]) if BIG_NUMBERS else None)
     if vp:
@@ -1860,8 +2009,8 @@ def hero_groups_of(df: pd.DataFrame, hero: str, names: dict | None = None) -> li
         g = r["ability"] or "Base stats"
         if g not in order:
             order.append(g)
-    order.sort(key=lambda g: (g != "Base stats", g != "Gun", slots.get(g.lower(), 9)))
-    label = lambda g: f"{slots[g.lower()]}: {g}" if g.lower() in slots else g  # noqa: E731
+    order.sort(key=lambda g: group_sort(g, slots))
+    label = lambda g: slot_label(slots.get(g.lower()), g)  # noqa: E731
     return [(label(g), [_row(r) for _, r in d[(d["ability"].replace("", "Base stats")) == g].iterrows()])
             for g in order]
 
@@ -1870,6 +2019,7 @@ def topic_info(topic: str) -> tuple[str, str, int]:
     """(card title, card name part, position) of a general topic; topics you typed yourself get a title from
     their own words and go after the listed ones, before "ui & fixes" and "other"."""
     topic = (topic or "other").strip().lower()
+    topic = TOPIC_ALIASES.get(topic, topic)
     known = {t: (title, name) for t, title, name, _ in GENERAL_TOPICS}
     title, name = known.get(topic, (topic.upper(), re.sub(r"[^a-z0-9]+", "_", topic).strip("_") or "other"))
     if topic == "other":
@@ -1888,16 +2038,20 @@ def general_groups(gen: pd.DataFrame) -> list[tuple[str, str, str, list[tuple[st
     for _, r in gen.iterrows():
         row = {"text": r["change"], "final": r["final"] if r["final"] in ("fix",) else "system",
                "key": r["topic"], "tag": value_change_tag(r) if SHOW_PCT else ""}
-        vp = value_parts(r["change"]) if BIG_NUMBERS else None
-        sv = None if vp else (split_values(r["change"]) if BIG_NUMBERS else None)
-        if vp:
+        merged = _merged_row(r, row)
+        if merged and row.get("big") and r["final"] in ("buff", "nerf"):
+            row["final"] = r["final"]
+        vp = None if merged else (value_parts(r["change"]) if BIG_NUMBERS else None)
+        sv = None if (vp or merged) else (split_values(r["change"]) if BIG_NUMBERS else None)
+        if merged:
+            pass
+        elif vp:
             row.update(big=True, label=vp["label"], parts=vp)
         elif sv:
             row.update(big=True, label=sv[0], a=sv[1], b=sv[2],
                        final=r["final"] if r["final"] in ("buff", "nerf") else "change")
         by_topic.setdefault(r["topic"] or "other", []).append(row)
     topics = sorted(by_topic, key=lambda t: topic_info(t)[2])
-    plural = lambda n: f"{n} change" + ("" if n == 1 else "s")  # noqa: E731
     own = [t for t in topics if len(by_topic[t]) >= GENERAL_OWN_CARD_MIN]
     small = [t for t in topics if t not in own]
     sets = []
@@ -1906,16 +2060,15 @@ def general_groups(gen: pd.DataFrame) -> list[tuple[str, str, str, list[tuple[st
         if topic_info(t)[2] >= tail_rank:
             continue
         title, name, _ = topic_info(t)
-        sets.append((name, title, f"general changes · {plural(len(by_topic[t]))}", [("", by_topic[t])]))
+        sets.append((name, title, "", [("", by_topic[t])]))
     if small:
         heads = [(topic_info(t)[0].title().replace("'S", "'s"), by_topic[t]) for t in small]
-        sets.append(("more_changes", "MORE SYSTEM CHANGES",
-                     " · ".join(f"{h.lower()} ({len(rows)})" for h, rows in heads), heads))
+        sets.append(("more_changes", "MORE SYSTEM CHANGES", "", heads))
     for t in own:
         if topic_info(t)[2] < tail_rank:
             continue
         title, name, _ = topic_info(t)
-        sets.append((name, title, f"general changes · {plural(len(by_topic[t]))}", [("", by_topic[t])]))
+        sets.append((name, title, "", [("", by_topic[t])]))
     return sets
 
 
@@ -1960,12 +2113,13 @@ def cards(data_dir: Path, **_) -> dict:
         for ab, path in names.get("ability_icons", {}).get(name, {}).items():
             slot = names["slots"].get(name, {}).get(ab)
             proper = next((a for a in names["abilities"].get(name, []) if a.lower() == ab), ab)
-            ab_icons[f"{slot}: {proper}" if slot else proper] = path
+            ab_icons[slot_label(slot, proper)] = path
         color = {"BUFFED": T.GREEN, "NERFED": T.RED, "REWORKED": T.GOLD}.get(h["call"], "#c9b88a")
         plural = lambda n, w: f"{n:g} {w}" + ("" if n == 1 else "s")  # noqa: E731
         avg = lambda v: f" (avg {v:.0f}%)" if pd.notna(v) else ""  # noqa: E731
-        sub = (f"{plural(h['buff'], 'buff')}{avg(h['buff_avg'])} · {plural(h['nerf'], 'nerf')}{avg(h['nerf_avg'])}"
-               + (" · reworked" if h["rework"] else ""))
+        sub = " · ".join([f"{plural(h['buff'], 'buff')}{avg(h['buff_avg'])}"] * bool(h["buff"])
+                         + [f"{plural(h['nerf'], 'nerf')}{avg(h['nerf_avg'])}"] * bool(h["nerf"])
+                         + ["reworked"] * bool(h["rework"]))
         for p, groups in enumerate(pages, 1):
             key = f"patch_hero_{slug(name)}" + (f"_{p}" if len(pages) > 1 else "")
             hcol = names.get("hero_colors", {}).get(name) or T.archetype_color(types.get(name, ""))
@@ -2177,6 +2331,178 @@ def lessons() -> None:
                     print(f"        {r.change[:90]}")
 
 
+# --- MERGE: two patches -> one video ------------------------------------------------------------------------
+_STAT_FROM_TO = re.compile(rf"^(?P<head>.*?)\s*\b(?:{UP_WORDS}|{DOWN_WORDS}|changed)?\s*\bfrom\s+(?P<a>\S+)\s+to\s+"
+                           rf"(?P<b>[^\s,;(]+?)\.?(?P<tail>(?:\s.*)?)$", re.I)
+_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def patch_label(meta: dict, folder: Path) -> str:
+    """"Nov 29" for a patch: the date in its title ("Minor Update - 11-29-2026"), else its post date, else the
+    folder's date (2026-11-29_...). A merged folder: all its patches ("Nov 26 + Nov 29")."""
+    if meta.get("patches"):
+        return " + ".join(str(p) for p in meta["patches"])
+    title = str(meta.get("title", ""))
+    m = re.search(r"\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b", title)
+    if m:
+        return f"{_MONTHS[int(m.group(1)) - 1]} {int(m.group(2))}"
+    when = pd.to_datetime(meta.get("published_at"), utc=True, errors="coerce")
+    if pd.isna(when):
+        m = re.match(r"(\d{4}-\d{2}-\d{2})", Path(folder).name)
+        when = pd.to_datetime(m.group(1)) if m else pd.NaT
+    return f"{_MONTHS[when.month - 1]} {when.day}" if pd.notna(when) else Path(folder).name
+
+
+_BACK_TO = re.compile(r"^(?P<head>.*?)\s+back to\s+(?P<b>[^\s,;(]+?)\.?(?P<tail>(?:\s.*)?)$", re.I)
+# "(90% after Nov 26, 70% after Nov 29)" / older "(90% after the Nov 26 patch)" / "(was 70% after the Nov 26 patch)"
+_HISTORY = re.compile(r"\((?:was )?[^()]*?\bafter (?:the )?[A-Z][a-z]{2} \d{1,2}(?: patch)?(?:, [^()]*?)?\)")
+_HIST_ITEM = re.compile(r"(?:was )?(?P<v>[^\s,()]+) after (?:the )?(?P<p>[A-Z][a-z]{2} \d{1,2})(?: patch)?")
+
+
+def _history(tail: str) -> tuple[list[tuple[str, str]], str]:
+    """The (value, patch) steps a merged line already notes, and the rest of its tail without them."""
+    steps = []
+    for m in _HISTORY.finditer(tail or ""):
+        steps += [(h["v"], h["p"]) for h in _HIST_ITEM.finditer(m.group(0))]
+    return steps, re.sub(r"\s+", " ", _HISTORY.sub("", tail or "")).strip()
+
+
+def _stat_parts(text: str):
+    """("hero lifesteal", head, from, to, tail) for "Hero Lifesteal reduced from 90% to 70% (...)", else None.
+    "Hero Lifesteal back to 90% (...)" (changed, then changed back) counts as from 90% to 90%."""
+    m = _STAT_FROM_TO.match(str(text).strip())
+    if not m or not m.group("head").strip():
+        b = _BACK_TO.match(str(text).strip())
+        if not b or not b.group("head").strip():
+            return None
+        head = b.group("head").strip()
+        key = re.sub(r"\s+", " ", re.sub(rf"\b({UP_WORDS}|{DOWN_WORDS}|changed)\b", " ", head.lower())).strip()
+        return key, head, b.group("b"), b.group("b"), (b.group("tail") or "").strip()
+    head = m.group("head").strip()
+    key = re.sub(rf"\b({UP_WORDS}|{DOWN_WORDS}|changed)\b", " ", head.lower())
+    return re.sub(r"\s+", " ", key).strip(), head, m.group("a"), m.group("b"), (m.group("tail") or "").strip()
+
+
+def _num(v: str):
+    n = _nums(str(v))
+    return n[0] if n else None
+
+
+def merge_patches(old_dir: Path, new_dir: Path, out: Path | None = None, name: str | None = None) -> Path:
+    """One changes.csv for two patches shown in one video: a stat changed in both becomes one line with the
+    net change ("Hero Lifesteal increased from 75% to 70% (90% after Nov 26)"); the rest of the newer patch is
+    added next to the same hero / item / topic, and its lines are tagged with its date ("patch" column).
+    old_dir may itself be a merged folder: merging Nov 26 + Nov 29 with Nov 30 keeps every step
+    ("from 75% to 60% (90% after Nov 26, 70% after Nov 29)") and lists all three in patch_meta.json."""
+    old_dir, new_dir = Path(old_dir), Path(new_dir)
+    rd = lambda d: json.loads((d / "patch_meta.json").read_text()) if (d / "patch_meta.json").exists() else {}
+    m_old, m_new = rd(old_dir), rd(new_dir)
+    l_old, l_new = patch_label(m_old, old_dir), patch_label(m_new, new_dir)
+    old = fill_topics(read_changes_csv(old_dir / "changes.csv"))
+    new = fill_topics(read_changes_csv(new_dir / "changes.csv"))
+    old["patch"] = old["patch"].where(old["patch"] != "", l_old)
+    new["patch"] = new["patch"].where(new["patch"] != "", l_new)
+    old["_o"] = pd.to_numeric(old["order"], errors="coerce").fillna(0).astype(float)
+    old = old.sort_values("_o").reset_index(drop=True)
+    old["_o"] = np.arange(len(old), dtype=float)
+    key = lambda r: (r["kind"], r["subject"].strip().lower(), r["ability"].strip().lower())
+    merged_log, added = [], []
+    extra = []
+    new["_n"] = pd.to_numeric(new["order"], errors="coerce")
+    for _, nr in new.sort_values("_n").iterrows():
+        sp = _stat_parts(nr["change"])
+        hit = None
+        if sp and nr["kind"] in ("hero", "item", "general"):
+            for i, orow in old[old.apply(key, axis=1) == key(nr)].iterrows():
+                op = _stat_parts(orow["change"])
+                if op and op[0] == sp[0] and _num(op[3]) is not None and _num(op[3]) == _num(sp[2]):
+                    hit = (i, op)
+                    break
+        if hit:
+            i, op = hit
+            a, mid, b = op[2], op[3], sp[3]
+            # every value the stat passed through, each with the patch that set it: "(90% after Nov 26, 70% after
+            # Nov 29)". The old line's own patch tag says which patch set its value (a merged line: the last one).
+            steps, old_rest = _history(op[4])
+            set_by = re.split(r"\s*\+\s*", old.at[i, "patch"] or l_old)[-1]
+            steps.append((mid, set_by))
+            hist = "(" + ", ".join(f"{v} after {p}" for v, p in steps) + ")"
+            _, new_rest = _history(sp[4])
+            tail = new_rest or old_rest
+            if _num(a) == _num(b):
+                text = f"{op[1]} back to {b} {hist}{(' ' + tail) if tail else ''}"
+            else:
+                na, nb = _num(a), _num(b)
+                word = "increased" if nb > na else "reduced"
+                text = f"{op[1]} {word} from {a} to {b} {hist}{(' ' + tail) if tail else ''}"
+            verdict, why, _conf, fa, fb = judge(text)
+            if _num(a) == _num(b):
+                verdict, why = "change", "merged: back to where it was"
+            elif old.at[i, "auto"] != old.at[i, "parser"] and old.at[i, "auto"] in ("buff", "nerf") \
+                    and old.at[i, "parser"] in ("buff", "nerf") and verdict in ("buff", "nerf"):
+                verdict = "nerf" if verdict == "buff" else "buff"        # you flipped the old line: keep that sense
+                why += " (flipped like your call on the first line)"
+            before = old.at[i, "change"]
+            old.at[i, "id"] = hashlib.sha1((old.at[i, "id"] + nr["id"]).encode()).hexdigest()[:10]
+            for col, val in {"change": text, "from": fa if fa is not None else "", "to": fb if fb is not None else "",
+                             "auto": verdict, "parser": verdict, "why": "merged: " + why, "confidence": "low",
+                             "parts": (value_parts(text) or {}).get("summary", ""),
+                             "patch": " + ".join(dict.fromkeys(re.split(r"\s*\+\s*", old.at[i, "patch"] or l_old)
+                                                               + [l_new])),
+                             "note": (old.at[i, "note"] + " " if old.at[i, "note"] else "") +
+                                     f"merged {old_dir.name} line + {l_new} line {nr['id']}"}.items():
+                old.at[i, col] = "" if val is None else str(val)
+            merged_log.append((nr, before, text, verdict))
+            continue
+        # where it goes: after the same hero's ability, the same hero / item, the same general topic
+        same = old.apply(key, axis=1) == key(nr)
+        if not same.any() and nr["kind"] in ("hero", "item", "mode"):
+            same = (old["kind"] == nr["kind"]) & (old["subject"].str.lower() == nr["subject"].lower())
+        if not same.any() and nr["kind"] == "general":
+            same = (old["kind"] == "general") & (old["topic"] == nr["topic"])
+        if not same.any():
+            same = old["kind"] == nr["kind"]
+        pos = old.loc[same, "_o"].max() if same.any() else len(old)
+        r = nr.copy()
+        r["_o"] = pos + 0.001 * (1 + sum(1 for e in extra if abs(e["_o"] - pos) < 0.5))
+        extra.append(r)
+        added.append(r)
+    df = pd.concat([old, pd.DataFrame(extra)], ignore_index=True) if extra else old
+    df = df.sort_values("_o", kind="stable").reset_index(drop=True)
+    df["order"] = np.arange(len(df))
+    df = df.drop(columns=[c for c in ("_o", "_n") if c in df.columns])
+    for c in CSV_ORDER:
+        if c not in df.columns:
+            df[c] = ""
+    out = Path(out) if out else old_dir.with_name(f"{old_dir.name}+{l_new.lower().replace(' ', '')}")
+    meta = {"title": name or f"{str(m_old.get('title', old_dir.name)).strip()} + {l_new}",
+            "link": m_new.get("link", ""), "published_at": m_new.get("published_at", m_old.get("published_at", "")),
+            "patches": list(dict.fromkeys(list(m_old.get("patches") or [l_old]) + [l_new])), "latest": l_new,
+            "sources": [str(old_dir), str(new_dir)]}
+    if (old_dir / "overall.csv").exists() and not (out / "overall.csv").exists():   # your overall calls carry over
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "overall.csv").write_text((old_dir / "overall.csv").read_text())
+    df = write_changes(df, out, meta)
+    sync_overall(out, load_changes(out)[0])
+
+    print(f"{l_old} + {l_new} -> {out}")
+    print(f"\nChanged in both patches ({len(merged_log)}), now one line with the net change:")
+    for nr, before, after, verdict in merged_log:
+        who = nr["subject"] + (f" · {nr['ability']}" if nr["ability"] else "")
+        print(f"  {who}\n      {l_old}: {before}\n      {l_new}: {nr['change']}\n      now:    [{verdict}] {after}")
+    print(f"\nOnly in {l_new} ({len(added)}), tagged \"{l_new}\" in the video:")
+    for r in added:
+        who = r["subject"] or r["topic"]
+        print(f"  [{r['auto']:6s}] {who}{(' · ' + r['ability']) if r['ability'] else ''}: {r['change'][:80]}")
+    touched = sorted({(r["kind"], r["subject"]) for r in added if r["kind"] in ("hero", "item")} |
+                     {(nr["kind"], nr["subject"]) for nr, *_ in merged_log if nr["kind"] in ("hero", "item")})
+    if touched:
+        print(f"\nCheck overall.csv for these ({l_new} changed them; your {l_old} overall calls were kept):")
+        print("  " + ", ".join(s for _, s in touched))
+    print(f"\nReview like any patch: python patch_notes.py review {out}")
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Patch notes -> buff / nerf cards")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2191,6 +2517,11 @@ def main() -> int:
     r = sub.add_parser("review")
     r.add_argument("patch_dir", type=Path)
     sub.add_parser("lessons", help="rules you override most often, across all reviewed patches")
+    mg = sub.add_parser("merge", help="combine two patch folders into one (one video for both)")
+    mg.add_argument("old_dir", type=Path)
+    mg.add_argument("new_dir", type=Path)
+    mg.add_argument("--out", type=Path, help="merged folder (default: <old folder>+<new date>, e.g. ...+nov29)")
+    mg.add_argument("--name", help="title for the merged patch (default: old title + new date)")
     c = sub.add_parser("cards")
     c.add_argument("patch_dir", type=Path)
     c.add_argument("--progress", type=float, default=1.0)
@@ -2221,6 +2552,8 @@ def main() -> int:
         review(args.patch_dir)
     elif args.cmd == "lessons":
         lessons()
+    elif args.cmd == "merge":
+        merge_patches(args.old_dir, args.new_dir, args.out, args.name)
     else:
         shift_warning(args.patch_dir)
         backup(args.patch_dir / "changes.csv")

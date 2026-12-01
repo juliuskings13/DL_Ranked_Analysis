@@ -43,6 +43,7 @@ renders/
 .idea/
 .DS_Store
 Thumbs.db
+.directory
 
 # --- Separate Project ---
 **/Ranked_Monte_Carlo
